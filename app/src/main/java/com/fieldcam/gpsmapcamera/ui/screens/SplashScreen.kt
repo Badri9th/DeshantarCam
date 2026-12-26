@@ -471,11 +471,11 @@ fun SplashScreen(
             progress = { signatureProgress },
             contentScale = ContentScale.Fit,
             modifier = Modifier
-              .width(136.dp)
+              .width(116.dp)
               .aspectRatio(640f / 360f),
           )
         }
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
           text = "Developed by Badri9th",
           color = TextMuted,
