@@ -1685,9 +1685,8 @@ fun CameraScreen(
         activeControls = activeProControls,
         onToggleControl = { ctrl ->
           activeProControls = when {
-            activeProControls.lastOrNull() == ctrl -> activeProControls.dropLast(1)
-            activeProControls.contains(ctrl) -> activeProControls.filterNot { it == ctrl } + ctrl
-            activeProControls.size >= 2 -> listOf(activeProControls.last(), ctrl)
+            activeProControls.contains(ctrl) -> activeProControls.filterNot { it == ctrl }
+            activeProControls.size >= 2 -> listOf(activeProControls.first(), ctrl)
             else -> activeProControls + ctrl
           }
         },
