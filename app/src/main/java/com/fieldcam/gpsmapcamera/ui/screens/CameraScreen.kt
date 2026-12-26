@@ -178,6 +178,7 @@ import com.fieldcam.gpsmapcamera.ui.MainViewModel
 import com.fieldcam.gpsmapcamera.ui.components.BetaBadge
 import com.fieldcam.gpsmapcamera.ui.components.DeshantarAmber
 import com.fieldcam.gpsmapcamera.ui.components.DeshantarAmberBright
+import com.fieldcam.gpsmapcamera.ui.components.HalfCircleZoomDial
 import com.fieldcam.gpsmapcamera.ui.components.LiveStampOverlay
 import com.fieldcam.gpsmapcamera.ui.components.ProCameraState
 import com.fieldcam.gpsmapcamera.ui.components.ProControlType
@@ -458,7 +459,8 @@ fun CameraScreen(
   var evMaxIndex by remember { mutableIntStateOf(4) }
   var evStepSize by remember { mutableFloatStateOf(0.5f) }
   var proExpanded by remember { mutableStateOf(false) }
-  var activeProControl by remember { mutableStateOf<ProControlType?>(null) }
+  var activeProControls by remember { mutableStateOf<List<ProControlType>>(emptyList()) }
+  var showZoomDial by remember { mutableStateOf(false) }
   var proState by remember { mutableStateOf(ProCameraState()) }
   var proMaxFocusDiopters by remember { mutableFloatStateOf(8f) }
   var proIsoRange by remember { mutableStateOf(100..3200) }
@@ -1666,15 +1668,29 @@ fun CameraScreen(
         }
       }
 
-      // Photon Camera-style Collapsible Pro Toolbar + Curved Radial Scrub Dial
+      // Photon Camera-style Dual Semi-Circle Pro Wheel (up to 2 active rings at once!)
       ProRadialDialToolbar(
         expanded = proExpanded,
         onToggleExpanded = {
           proExpanded = !proExpanded
-          if (!proExpanded) activeProControl = null
+          if (proExpanded) {
+            showZoomDial = false
+            if (activeProControls.isEmpty()) {
+              activeProControls = listOf(ProControlType.ISO)
+            }
+          } else {
+            activeProControls = emptyList()
+          }
         },
-        activeControl = activeProControl,
-        onSelectControl = { activeProControl = it },
+        activeControls = activeProControls,
+        onToggleControl = { ctrl ->
+          activeProControls = when {
+            activeProControls.lastOrNull() == ctrl -> activeProControls.dropLast(1)
+            activeProControls.contains(ctrl) -> activeProControls.filterNot { it == ctrl } + ctrl
+            activeProControls.size >= 2 -> listOf(activeProControls.last(), ctrl)
+            else -> activeProControls + ctrl
+          }
+        },
         proState = proState,
         maxFocusDiopters = proMaxFocusDiopters,
         isoRange = proIsoRange,
@@ -1689,7 +1705,20 @@ fun CameraScreen(
         },
       )
 
-      // Sleek Zoom Preset Pills + Slider
+      // Matching Half-Circle Zoom Dial (opens when tapping active zoom pill)
+      HalfCircleZoomDial(
+        visible = showZoomDial && !proExpanded,
+        zoomRatio = zoomRatio,
+        minZoom = minZoomRatio,
+        maxZoom = maxZoomRatio.coerceAtLeast(minZoomRatio + 0.5f),
+        onZoomChange = { next ->
+          zoomRatio = next
+          cameraRef?.cameraControl?.setZoomRatio(next)
+        },
+        onDismiss = { showZoomDial = false },
+      )
+
+      // Centered Zoom Preset Pills (0.6x, 1x, 2x, 3x/5x) — tap active pill to open half-circle zoom dial!
       val zoomPresets = remember(minZoomRatio, maxZoomRatio) {
         buildList {
           if (minZoomRatio <= 0.85f) {
@@ -1698,47 +1727,55 @@ fun CameraScreen(
           }
           add(1f to "1x")
           if (maxZoomRatio >= 2f) add(2f to "2x")
+          if (maxZoomRatio >= 3f) add(3f to "3x")
           if (maxZoomRatio >= 5f) add(5f to "5x")
-          else if (maxZoomRatio >= 3f) add(3f to "3x")
         }
       }
       Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
       ) {
         zoomPresets.forEach { (valZoom, label) ->
-          val isClose = abs(zoomRatio - valZoom) < 0.18f
+          val isClose = abs(zoomRatio - valZoom) < 0.22f
+          val displayTxt = if (isClose && abs(zoomRatio - valZoom) >= 0.08f) {
+            String.format(Locale.US, "%.1fx", zoomRatio)
+          } else label
           Box(
             modifier = Modifier
               .graphicsLayer { rotationZ = uiRot }
-              .height(26.dp)
-              .clip(RoundedCornerShape(13.dp))
+              .height(28.dp)
+              .clip(RoundedCornerShape(14.dp))
               .background(if (isClose) DeshantarAmber else Color.White.copy(alpha = 0.14f))
               .combinedClickable(
                 onClick = {
-                  val targetZoom = valZoom.coerceIn(minZoomRatio, maxZoomRatio)
-                  zoomRatio = targetZoom
-                  cameraRef?.cameraControl?.setZoomRatio(targetZoom)
+                  if (isClose) {
+                    proExpanded = false
+                    activeProControls = emptyList()
+                    showZoomDial = !showZoomDial
+                  } else {
+                    val targetZoom = valZoom.coerceIn(minZoomRatio, maxZoomRatio)
+                    zoomRatio = targetZoom
+                    cameraRef?.cameraControl?.setZoomRatio(targetZoom)
+                  }
                 },
-                onLongClick = { showTooltip("Zoom $label") },
+                onLongClick = {
+                  proExpanded = false
+                  activeProControls = emptyList()
+                  showZoomDial = !showZoomDial
+                },
               )
-              .padding(horizontal = 9.dp),
+              .padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center,
           ) {
-            Text(label, color = if (isClose) Color.Black else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(
+              displayTxt,
+              color = if (isClose) Color(0xFF1A1000) else Color.White,
+              fontSize = 11.5.sp,
+              fontWeight = FontWeight.Bold,
+            )
           }
         }
-        Slider(
-          value = zoomRatio.coerceIn(minZoomRatio, maxZoomRatio.coerceAtLeast(minZoomRatio + 0.5f)),
-          onValueChange = {
-            val clamped = it.coerceIn(minZoomRatio, maxZoomRatio)
-            zoomRatio = clamped
-            cameraRef?.cameraControl?.setZoomRatio(clamped)
-          },
-          valueRange = minZoomRatio..maxZoomRatio.coerceAtLeast(minZoomRatio + 0.5f),
-          modifier = Modifier.weight(1f).height(24.dp),
-        )
       }
 
       // Clean Mode Bar: Profile | PHOTO | VIDEO | Audio | Switch | Reports
