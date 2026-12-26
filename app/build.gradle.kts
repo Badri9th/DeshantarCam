@@ -20,7 +20,7 @@ android {
   compileSdk = 36
 
   defaultConfig {
-    applicationId = "com.fieldcam.gpsmapcamera"
+    applicationId = "com.deshantarcam.app"
     minSdk = 29
     targetSdk = 35
     versionCode = appVersionCode
