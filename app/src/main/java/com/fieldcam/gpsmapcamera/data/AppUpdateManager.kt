@@ -32,9 +32,9 @@ data class UpdateCheckResult(
 
 object AppUpdateManager {
   const val RELEASE_VERSION_JSON_URL =
-    "https://github.com/Badri9th/GpsMapCamera/releases/latest/download/version.json"
+    "https://github.com/Badri9th/DeshantarCam/releases/latest/download/version.json"
   const val FALLBACK_VERSION_JSON_URL =
-    "https://raw.githubusercontent.com/Badri9th/GpsMapCamera/main/version.json"
+    "https://raw.githubusercontent.com/Badri9th/DeshantarCam/main/version.json"
 
   private val json = Json { ignoreUnknownKeys = true }
 
@@ -45,7 +45,7 @@ object AppUpdateManager {
         instanceFollowRedirects = true
         connectTimeout = 10_000
         readTimeout = 20_000
-        setRequestProperty("User-Agent", "GpsMapCamera-Android-Updater")
+        setRequestProperty("User-Agent", "DeshantarCam-Android-Updater")
         setRequestProperty("Accept-Encoding", "identity")
       }
       val code = conn.responseCode

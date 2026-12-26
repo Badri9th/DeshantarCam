@@ -100,14 +100,14 @@ jobs:
           OUT_REPO: ${{ github.repository }}
         run: |
           mkdir -p release-assets
-          cp app/build/outputs/apk/release/app-release.apk release-assets/GpsMapCamera-release.apk
-          cp app/build/outputs/apk/release/app-release.apk "release-assets/GpsMapCamera-v${OUT_VNAME}-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk release-assets/DeshantarCam-release.apk
+          cp app/build/outputs/apk/release/app-release.apk "release-assets/DeshantarCam-v${OUT_VNAME}-release.apk"
           python3 - <<'PY'
           import datetime, json, os
           manifest = {
               "versionCode": int(os.environ["OUT_VCODE"]),
               "versionName": os.environ["OUT_VNAME"],
-              "apkUrl": f"https://github.com/{os.environ['OUT_REPO']}/releases/latest/download/GpsMapCamera-release.apk",
+              "apkUrl": f"https://github.com/{os.environ['OUT_REPO']}/releases/latest/download/DeshantarCam-release.apk",
               "releaseNotes": os.environ["OUT_NOTES"],
               "mandatory": False,
               "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
@@ -120,17 +120,17 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag_name }}
-          name: "GPS Map Camera v${{ steps.ver.outputs.version_name }}"
+          name: "DeshantarCam v${{ steps.ver.outputs.version_name }}"
           body: |
             ${{ steps.ver.outputs.release_notes }}
 
             ### Downloads
-            - **`GpsMapCamera-release.apk`** / **`GpsMapCamera-v${{ steps.ver.outputs.version_name }}-release.apk`**: Signed release APK (supports in-place upgrades over previous signed releases without uninstalling).
+            - **`DeshantarCam-release.apk`** / **`DeshantarCam-v${{ steps.ver.outputs.version_name }}-release.apk`**: Signed release APK (supports in-place upgrades over previous signed releases without uninstalling).
             - **`version.json`**: Metadata manifest checked by the in-app auto-updater.
           generate_release_notes: true
           files: |
-            release-assets/GpsMapCamera-release.apk
-            release-assets/GpsMapCamera-v${{ steps.ver.outputs.version_name }}-release.apk
+            release-assets/DeshantarCam-release.apk
+            release-assets/DeshantarCam-v${{ steps.ver.outputs.version_name }}-release.apk
             release-assets/version.json
 
       - name: Clean up decoded keystore
