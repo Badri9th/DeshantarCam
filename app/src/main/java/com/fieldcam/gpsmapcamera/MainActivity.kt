@@ -27,6 +27,7 @@ import com.fieldcam.gpsmapcamera.ui.screens.MediaViewerScreen
 import com.fieldcam.gpsmapcamera.ui.screens.PhotoMapScreen
 import com.fieldcam.gpsmapcamera.ui.screens.ReportsScreen
 import com.fieldcam.gpsmapcamera.ui.screens.SettingsScreen
+import com.fieldcam.gpsmapcamera.ui.screens.SplashScreen
 import com.fieldcam.gpsmapcamera.ui.screens.TemplateCustomizationScreen
 import com.fieldcam.gpsmapcamera.ui.screens.TemplateSelectionScreen
 import com.fieldcam.gpsmapcamera.ui.theme.GpsMapCameraTheme
@@ -52,7 +53,17 @@ class MainActivity : ComponentActivity() {
 
       GpsMapCameraTheme(themeMode = settings.themeMode) {
         val navController = rememberNavController()
-        NavHost(navController = navController, startDestination = "camera") {
+        NavHost(navController = navController, startDestination = "splash") {
+          composable("splash") {
+            SplashScreen(
+              onSplashFinished = {
+                navController.navigate("camera") {
+                  popUpTo("splash") { inclusive = true }
+                  launchSingleTop = true
+                }
+              },
+            )
+          }
           composable("camera") {
             CameraScreen(
               viewModel = viewModel,

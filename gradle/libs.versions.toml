@@ -13,6 +13,7 @@ playServicesLocation = "21.3.0"
 osmdroid = "6.1.20"
 zxing = "3.5.3"
 coil = "2.7.0"
+lottieCompose = "6.6.6"
 serializationJson = "1.8.0"
 coroutines = "1.10.2"
 junit = "4.13.2"
@@ -46,6 +47,7 @@ play-services-location = { module = "com.google.android.gms:play-services-locati
 osmdroid-android = { module = "org.osmdroid:osmdroid-android", version.ref = "osmdroid" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 coil-compose = { module = "io.coil-kt:coil-compose", version.ref = "coil" }
+lottie-compose = { module = "com.airbnb.android:lottie-compose", version.ref = "lottieCompose" }
 
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serializationJson" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }

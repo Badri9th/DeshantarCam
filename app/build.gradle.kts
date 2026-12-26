@@ -104,6 +104,7 @@ dependencies {
   implementation(libs.osmdroid.android)
   implementation(libs.zxing.core)
   implementation(libs.coil.compose)
+  implementation(libs.lottie.compose)
 
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.kotlinx.coroutines.android)
