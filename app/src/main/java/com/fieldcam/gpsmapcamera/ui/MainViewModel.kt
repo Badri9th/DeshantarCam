@@ -460,15 +460,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         errorMessage = null,
         statusText = "Checking for updates…",
       )
-      val res = AppUpdateManager.checkForUpdate(BuildConfig.VERSION_CODE)
+      val res = AppUpdateManager.checkForUpdate(
+        currentVersionCode = BuildConfig.VERSION_CODE,
+        includeBeta = settings.value.includeBetaUpdates,
+      )
       val manifest = res.manifest
       if (res.updateAvailable && manifest != null) {
         val shouldPopup = if (manual) false else manifest.versionCode != dismissedUpdateVersionCode
+        val channelLabel = if (manifest.isPrerelease) " (Beta)" else ""
         _updateState.value = _updateState.value.copy(
           checking = false,
           availableUpdate = manifest,
           showStartupDialog = shouldPopup,
-          statusText = "Update available: v${manifest.versionName} (Build ${manifest.versionCode})",
+          statusText = "Update available: v${manifest.versionName}$channelLabel",
           errorMessage = null,
         )
       } else if (res.errorMessage != null) {

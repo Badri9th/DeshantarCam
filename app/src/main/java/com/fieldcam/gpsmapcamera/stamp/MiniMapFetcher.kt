@@ -123,7 +123,7 @@ object MiniMapFetcher {
     }
     return runCatching {
       val conn = (URL(tileUrl).openConnection() as HttpURLConnection).apply {
-        setRequestProperty("User-Agent", "FieldCamGPSMapCamera/1.0")
+        setRequestProperty("User-Agent", "DeshantarCam/1.0")
         connectTimeout = 5000
         readTimeout = 5000
       }

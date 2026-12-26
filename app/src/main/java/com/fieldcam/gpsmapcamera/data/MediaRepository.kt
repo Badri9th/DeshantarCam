@@ -45,8 +45,8 @@ object MediaRepository {
       MediaStore.MediaColumns.HEIGHT,
     )
 
-    val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
-    val selectionArgs = arrayOf("%GPS Map Camera%")
+    val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+    val selectionArgs = arrayOf("%DeshantarCam%", "%GPS Map Camera%")
     val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
 
     context.contentResolver.query(collection, projection, selection, selectionArgs, sortOrder)?.use { cursor ->
@@ -63,7 +63,7 @@ object MediaRepository {
         val uri = ContentUris.withAppendedId(collection, id)
         val name = cursor.getString(nameCol) ?: "media"
         val relPath = cursor.getString(pathCol) ?: ""
-        val folder = relPath.trimEnd('/').substringAfterLast('/').ifBlank { "GPS Map Camera" }
+        val folder = relPath.trimEnd('/').substringAfterLast('/').ifBlank { "DeshantarCam" }
         val dateSec = cursor.getLong(dateCol)
         val size = cursor.getLong(sizeCol)
         val width = cursor.getInt(wCol)

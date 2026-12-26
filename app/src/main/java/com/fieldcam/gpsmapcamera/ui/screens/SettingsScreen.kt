@@ -2,16 +2,15 @@ package com.fieldcam.gpsmapcamera.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,39 +18,39 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.HighQuality
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
-import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Workspaces
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -61,10 +60,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -72,18 +71,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import com.fieldcam.gpsmapcamera.BuildConfig
 import com.fieldcam.gpsmapcamera.data.AppUpdateManager
 import com.fieldcam.gpsmapcamera.data.CameraCapabilitiesHelper
@@ -97,9 +91,24 @@ import com.fieldcam.gpsmapcamera.model.TouchAction
 import com.fieldcam.gpsmapcamera.model.VideoQualityOption
 import com.fieldcam.gpsmapcamera.model.VolumeButtonAction
 import com.fieldcam.gpsmapcamera.ui.MainViewModel
+import com.fieldcam.gpsmapcamera.ui.components.BetaBadge
+import com.fieldcam.gpsmapcamera.ui.components.ReleaseNotesCard
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+
+private enum class SettingsSheet {
+  NONE,
+  PHOTO,
+  VIDEO,
+  CONTROLS,
+  FOLDER,
+  PROFILES,
+  NAMING,
+  NOTES,
+  THEME,
+  UPDATES,
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -113,6 +122,7 @@ fun SettingsScreen(
   val notes by viewModel.notes.collectAsState()
   val updateState by viewModel.updateState.collectAsState()
 
+  var activeSheet by remember { mutableStateOf(SettingsSheet.NONE) }
   var pendingApkInstallFile by remember { mutableStateOf<File?>(null) }
   val unknownAppsLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.StartActivityForResult(),
@@ -129,820 +139,856 @@ fun SettingsScreen(
     value = CameraCapabilitiesHelper.queryDeviceCameraSpecs(context, inspectFrontLens)
   }
 
-  var newFolderName by remember { mutableStateOf("") }
-  var newProfileName by remember { mutableStateOf("") }
-  var newNoteTitle by remember { mutableStateOf("") }
-  var newNoteBody by remember { mutableStateOf("") }
-
-  var expandCameraMedia by remember { mutableStateOf(true) }
-  var expandCaptureControls by remember { mutableStateOf(false) }
-  var expandProjectsFolders by remember { mutableStateOf(false) }
-  var expandFileNaming by remember { mutableStateOf(false) }
-  var expandNotePresets by remember { mutableStateOf(false) }
-  var expandAppearanceGuide by remember { mutableStateOf(false) }
-  var expandAppUpdates by remember { mutableStateOf(updateState.availableUpdate != null) }
+  val pendingUpdate = updateState.availableUpdate
+  val fpsLabel = if (settings.videoFps <= 0) "Auto FPS" else "${settings.videoFps} FPS"
+  val namingPreview = remember(settings.fileNameConfig, resolvedLoc) {
+    FileNameBuilder.buildMediaFileName(
+      settings.fileNameConfig,
+      resolvedLoc,
+      settings.stampConfig.noteText,
+      settings.stampConfig.fullPlusCode,
+    )
+  }
 
   Scaffold(
     containerColor = MaterialTheme.colorScheme.background,
     topBar = {
       TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(
-          containerColor = MaterialTheme.colorScheme.surface,
+          containerColor = MaterialTheme.colorScheme.background,
         ),
-        title = {
-          Column {
-            Text("Settings", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            Text(
-              "Camera • Storage • Naming • Updates",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        },
+        title = { Text("Settings", fontWeight = FontWeight.Bold, fontSize = 20.sp) },
         navigationIcon = {
           IconButton(onClick = onBack) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
           }
         },
-        actions = {
-          Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.padding(end = 12.dp),
-          ) {
-            Text(
-              text = "v${BuildConfig.VERSION_NAME}",
-              color = MaterialTheme.colorScheme.onPrimaryContainer,
-              fontSize = 11.sp,
-              fontWeight = FontWeight.SemiBold,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            )
-          }
-        },
       )
     },
-  ) { padding ->
+  ) { innerPadding ->
     LazyColumn(
       modifier = Modifier
         .fillMaxSize()
-        .padding(padding)
-        .padding(horizontal = 14.dp, vertical = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+        .padding(innerPadding)
+        .padding(horizontal = 16.dp),
+      verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-      // Group 1: Camera Hardware, Resolution, Quality & FPS
+      // CAMERA
       item {
-        val fpsText = if (settings.videoFps == 0) "Auto" else "${settings.videoFps} FPS"
-        val resText = if (inspectFrontLens) settings.frontPhotoResolutionKey else settings.backPhotoResolutionKey
-        SettingsGroupCard(
-          title = "Camera, Resolution & Quality",
-          subtitle = "${settings.aspectRatio.label} • ${if (resText == "AUTO") "Auto Res" else resText} • ${settings.videoQuality.label} @ $fpsText • ${settings.effectiveJpegQuality}%",
-          icon = Icons.Default.CameraAlt,
-          expanded = expandCameraMedia,
-          onToggle = { expandCameraMedia = !expandCameraMedia },
+        SettingsCategorySection("Camera") {
+          SettingsRow(
+            icon = Icons.Default.CameraAlt,
+            title = "Photo & Resolution",
+            value = "${settings.effectiveJpegQuality}% • ${settings.aspectRatio.label}",
+            onClick = { activeSheet = SettingsSheet.PHOTO },
+          )
+          RowDivider()
+          SettingsRow(
+            icon = Icons.Default.Videocam,
+            title = "Video",
+            value = "${settings.videoQuality.label} • $fpsLabel",
+            onClick = { activeSheet = SettingsSheet.VIDEO },
+          )
+          RowDivider()
+          SettingsRow(
+            icon = Icons.Default.Tune,
+            title = "Capture Controls",
+            value = "${settings.touchAction.label.removePrefix("Tap to ")} • ${settings.volumeButtonAction.label.substringBefore(" ")}",
+            onClick = { activeSheet = SettingsSheet.CONTROLS },
+          )
+        }
+      }
+
+      // STORAGE
+      item {
+        SettingsCategorySection("Storage") {
+          SettingsRow(
+            icon = Icons.Default.Folder,
+            title = "Save Folder",
+            value = settings.activeFolderName,
+            onClick = { activeSheet = SettingsSheet.FOLDER },
+          )
+          RowDivider()
+          SettingsRow(
+            icon = Icons.Default.Workspaces,
+            title = "Project Profiles",
+            value = "${settings.projectProfiles.size} saved",
+            onClick = { activeSheet = SettingsSheet.PROFILES },
+          )
+        }
+      }
+
+      // FILES & NOTES
+      item {
+        SettingsCategorySection("Files & Notes") {
+          SettingsRow(
+            icon = Icons.Default.Description,
+            title = "File Naming",
+            value = "${settings.fileNameConfig.prefix}_...",
+            onClick = { activeSheet = SettingsSheet.NAMING },
+          )
+          RowDivider()
+          SettingsRow(
+            icon = Icons.Default.EditNote,
+            title = "Note Presets",
+            value = "${notes.size} saved",
+            onClick = { activeSheet = SettingsSheet.NOTES },
+          )
+        }
+      }
+
+      // APPEARANCE
+      item {
+        SettingsCategorySection("Appearance") {
+          SettingsRow(
+            icon = Icons.Default.Palette,
+            title = "Theme",
+            value = settings.themeMode.label,
+            onClick = { activeSheet = SettingsSheet.THEME },
+          )
+        }
+      }
+
+      // UPDATES
+      item {
+        SettingsCategorySection("Updates") {
+          SettingsRow(
+            icon = Icons.Default.SystemUpdate,
+            title = "App Updates",
+            value = if (pendingUpdate != null) "v${pendingUpdate.versionName} available" else "v${BuildConfig.VERSION_NAME}",
+            highlightValue = pendingUpdate != null,
+            badge = if (pendingUpdate?.isPrerelease == true) "BETA" else null,
+            onClick = { activeSheet = SettingsSheet.UPDATES },
+          )
+          RowDivider()
+          SettingsToggleRow(
+            icon = Icons.Default.Science,
+            title = "Beta Updates",
+            subtitle = "Early access pre-releases",
+            checked = settings.includeBetaUpdates,
+            onCheckedChange = { enabled ->
+              viewModel.updateSettings { it.copy(includeBetaUpdates = enabled) }
+              viewModel.checkForUpdates(manual = true)
+            },
+          )
+        }
+      }
+
+      // Minimal Brand Footer
+      item {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 28.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-          // Segmented Back / Front Camera Pill Bar
-          Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-              listOf(false to "Back Camera", true to "Front Camera").forEach { (front, text) ->
-                val active = inspectFrontLens == front
-                Box(
-                  modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
-                    .clickable { inspectFrontLens = front }
-                    .padding(vertical = 8.dp),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Text(
-                    text = text,
-                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                  )
+          Text(
+            text = "DeshantarCam v${BuildConfig.VERSION_NAME}",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = "Developed by Badri9th",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+          )
+        }
+      }
+    }
+  }
+
+  // Focused Modal Bottom Sheets
+  if (activeSheet != SettingsSheet.NONE) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+      onDismissRequest = { activeSheet = SettingsSheet.NONE },
+      sheetState = sheetState,
+      containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+      shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 20.dp)
+          .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+      ) {
+        when (activeSheet) {
+          SettingsSheet.PHOTO -> {
+            SheetHeader("Photo & Resolution", "Quality, lens & aspect ratio")
+            Text("Aspect Ratio", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              CameraAspectRatio.entries.forEach { ratio ->
+                FilterChip(
+                  selected = settings.aspectRatio == ratio,
+                  onClick = { viewModel.updateSettings { it.copy(aspectRatio = ratio) } },
+                  label = { Text(ratio.label) },
+                )
+              }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text("JPEG Quality", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              Text(
+                "${settings.effectiveJpegQuality}%",
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+            Slider(
+              value = settings.effectiveJpegQuality.toFloat(),
+              onValueChange = { v ->
+                val q = v.toInt().coerceIn(50, 100)
+                val matched = PhotoQuality.entries.firstOrNull { kotlin.math.abs(it.jpegQuality - q) <= 2 } ?: PhotoQuality.HIGH
+                viewModel.updateSettings { it.copy(customJpegQuality = q, photoQuality = matched) }
+              },
+              valueRange = 50f..100f,
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              FilterChip(
+                selected = !inspectFrontLens,
+                onClick = { inspectFrontLens = false },
+                label = { Text("Back Lens") },
+              )
+              FilterChip(
+                selected = inspectFrontLens,
+                onClick = { inspectFrontLens = true },
+                label = { Text("Front Lens") },
+              )
+            }
+            val selectedResKey = if (inspectFrontLens) settings.frontPhotoResolutionKey else settings.backPhotoResolutionKey
+            val specs = cameraSpecs
+            val photoOpts = if (specs != null) {
+              CameraCapabilitiesHelper.filterResolutionsForAspect(specs.photoResolutions, settings.aspectRatio)
+            } else emptyList()
+            OptionCheckRow(
+              label = "Auto (Best Quality)",
+              selected = selectedResKey == "AUTO",
+              onClick = {
+                viewModel.updateSettings { cur ->
+                  if (inspectFrontLens) cur.copy(frontPhotoResolutionKey = "AUTO") else cur.copy(backPhotoResolutionKey = "AUTO")
                 }
+              },
+            )
+            photoOpts.forEach { opt ->
+              OptionCheckRow(
+                label = opt.label,
+                detail = opt.detail,
+                selected = selectedResKey == opt.key,
+                onClick = {
+                  viewModel.updateSettings { cur ->
+                    if (inspectFrontLens) cur.copy(frontPhotoResolutionKey = opt.key) else cur.copy(backPhotoResolutionKey = opt.key)
+                  }
+                },
+              )
+            }
+          }
+
+          SettingsSheet.VIDEO -> {
+            SheetHeader("Video Settings", "Resolution & frame rate")
+            Text("Quality", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val supportedQualities = cameraSpecs?.videoQualities ?: VideoQualityOption.entries
+            supportedQualities.forEach { q ->
+              OptionCheckRow(
+                label = q.label,
+                selected = settings.videoQuality == q,
+                onClick = { viewModel.updateSettings { it.copy(videoQuality = q) } },
+              )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Text("Frame Rate", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val fpsOptions = listOf(0) + (cameraSpecs?.supportedFpsFor(settings.videoQuality) ?: listOf(30, 60))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              fpsOptions.distinct().forEach { fps ->
+                FilterChip(
+                  selected = settings.videoFps == fps,
+                  onClick = { viewModel.updateSettings { it.copy(videoFps = fps) } },
+                  label = { Text(if (fps <= 0) "Auto" else "$fps FPS") },
+                )
               }
             }
           }
 
-          val specs = cameraSpecs
-          if (specs == null) {
-            Text(
-              "Inspecting device camera hardware specs…",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          } else {
-            Surface(
-              shape = RoundedCornerShape(12.dp),
-              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-              ) {
-                Text(
-                  text = "${specs.lensLabel.uppercase(Locale.US)} HARDWARE CAPACITY",
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                  text = "Photo up to ${specs.maxPhotoSummary}  •  Video ${specs.maxVideoSummary} (${specs.maxFpsSummary})",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurface,
+          SettingsSheet.CONTROLS -> {
+            SheetHeader("Capture Controls", "Gestures & post-capture")
+            Text("Screen Tap Action", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              TouchAction.entries.forEach { ta ->
+                FilterChip(
+                  selected = settings.touchAction == ta,
+                  onClick = { viewModel.updateSettings { it.copy(touchAction = ta) } },
+                  label = { Text(ta.label) },
                 )
               }
             }
-
-            val filteredResolutions = remember(specs, settings.aspectRatio) {
-              CameraCapabilitiesHelper.filterResolutionsForAspect(specs.photoResolutions, settings.aspectRatio)
+            Text("Volume Buttons", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              VolumeButtonAction.entries.forEach { va ->
+                FilterChip(
+                  selected = settings.volumeButtonAction == va,
+                  onClick = { viewModel.updateSettings { it.copy(volumeButtonAction = va) } },
+                  label = { Text(va.label) },
+                )
+              }
             }
-            val activePhotoKey = if (inspectFrontLens) {
-              settings.frontPhotoResolutionKey
-            } else {
-              settings.backPhotoResolutionKey
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            SheetSwitchRow("Save Original Photo", settings.saveOriginalPhoto) { v ->
+              viewModel.updateSettings { it.copy(saveOriginalPhoto = v) }
             }
-            val selectedResOption = filteredResolutions.firstOrNull { it.key == activePhotoKey }
-              ?: filteredResolutions.first()
-
-            SectionOverline("Photo Format & Resolution")
-            SettingDropdownField(
-              label = "Photo Aspect Ratio",
-              leadingIcon = Icons.Default.AspectRatio,
-              selectedText = when (settings.aspectRatio) {
-                CameraAspectRatio.RATIO_4_3 -> "4:3 (Standard)"
-                CameraAspectRatio.RATIO_16_9 -> "16:9 (Widescreen)"
-                CameraAspectRatio.RATIO_1_1 -> "1:1 (Square)"
-              },
-              options = CameraAspectRatio.entries,
-              optionLabel = { ar ->
-                when (ar) {
-                  CameraAspectRatio.RATIO_4_3 -> "4:3 (Standard)"
-                  CameraAspectRatio.RATIO_16_9 -> "16:9 (Widescreen)"
-                  CameraAspectRatio.RATIO_1_1 -> "1:1 (Square)"
-                }
-              },
-              optionDetail = { ar ->
-                when (ar) {
-                  CameraAspectRatio.RATIO_4_3 -> "Full 4:3 sensor frame"
-                  CameraAspectRatio.RATIO_16_9 -> "Wide HD / 4K framing"
-                  CameraAspectRatio.RATIO_1_1 -> "Balanced square frame"
-                }
-              },
-              isSelected = { it == settings.aspectRatio },
-              onSelect = { newRatio ->
-                val newList = CameraCapabilitiesHelper.filterResolutionsForAspect(specs.photoResolutions, newRatio)
-                viewModel.updateSettings { cur ->
-                  val backOk = newList.any { it.key == cur.backPhotoResolutionKey }
-                  val frontOk = newList.any { it.key == cur.frontPhotoResolutionKey }
-                  cur.copy(
-                    aspectRatio = newRatio,
-                    backPhotoResolutionKey = if (backOk) cur.backPhotoResolutionKey else "AUTO",
-                    frontPhotoResolutionKey = if (frontOk) cur.frontPhotoResolutionKey else "AUTO",
-                  )
-                }
-              },
-            )
-
-            SettingDropdownField(
-              label = "Photo Resolution (${specs.lensLabel})",
-              leadingIcon = Icons.Default.PhotoSizeSelectLarge,
-              selectedText = selectedResOption.label,
-              options = filteredResolutions,
-              optionLabel = { it.label },
-              optionDetail = { opt ->
-                if (opt.key == "AUTO") "Default • Best camera hardware capacity" else "Aspect ${opt.detail}"
-              },
-              isSelected = { it.key == selectedResOption.key },
-              onSelect = { chosen ->
-                viewModel.updateSettings { cur ->
-                  if (inspectFrontLens) cur.copy(frontPhotoResolutionKey = chosen.key)
-                  else cur.copy(backPhotoResolutionKey = chosen.key)
-                }
-              },
-            )
-
-            val supportedQualities = specs.videoQualities.ifEmpty { VideoQualityOption.entries }
-            val effectiveVideoQuality = if (settings.videoQuality in supportedQualities) {
-              settings.videoQuality
-            } else {
-              supportedQualities.first()
+            SheetSwitchRow("Mirror Front Camera", settings.mirrorFrontCamera) { v ->
+              viewModel.updateSettings { it.copy(mirrorFrontCamera = v) }
             }
-            val supportedFps = specs.supportedFpsFor(effectiveVideoQuality)
-            val effectiveFps = if (settings.videoFps in supportedFps) settings.videoFps else 0
+            SheetSwitchRow("Horizon Level", settings.showCameraLevel) { v ->
+              viewModel.updateSettings { it.copy(showCameraLevel = v) }
+            }
+            SheetSwitchRow("Ask Note After Capture", settings.askNoteAfterCapture) { v ->
+              viewModel.updateSettings { it.copy(askNoteAfterCapture = v) }
+            }
+            SheetSwitchRow("Quick Share After Capture", settings.quickShareAfterCapture) { v ->
+              viewModel.updateSettings { it.copy(quickShareAfterCapture = v) }
+            }
+          }
 
-            SectionOverline("Video Resolution & Frame Rate")
+          SettingsSheet.FOLDER -> {
+            var newFolderName by remember { mutableStateOf("") }
+            SheetHeader("Save Folder", "Pictures/DeshantarCam")
+            settings.customFolders.forEach { folder ->
+              OptionCheckRow(
+                label = folder,
+                selected = settings.activeFolderName == folder,
+                onClick = { viewModel.updateSettings { it.copy(activeFolderName = folder) } },
+              )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              SettingDropdownField(
-                label = "Video Quality",
-                selectedText = effectiveVideoQuality.label,
-                options = supportedQualities,
-                optionLabel = { it.label },
-                isSelected = { it == effectiveVideoQuality },
-                onSelect = { vq ->
-                  val allowedFps = specs.supportedFpsFor(vq)
-                  viewModel.updateSettings { cur ->
-                    val clampedFps = if (cur.videoFps in allowedFps) cur.videoFps else 0
-                    cur.copy(videoQuality = vq, videoFps = clampedFps)
-                  }
-                },
-                modifier = Modifier.weight(1f),
-              )
-
-              SettingDropdownField(
-                label = "Frame Rate",
-                selectedText = if (effectiveFps == 0) "Auto FPS" else "$effectiveFps FPS",
-                options = supportedFps,
-                optionLabel = { fps -> if (fps == 0) "Auto FPS" else "$fps FPS" },
-                optionDetail = { fps -> if (fps == 0) "Adaptive sensor frame rate" else "Fixed / capped target" },
-                isSelected = { it == effectiveFps },
-                onSelect = { fps ->
-                  viewModel.updateSettings { it.copy(videoFps = fps) }
-                },
-                modifier = Modifier.weight(1f),
-              )
-            }
-          }
-
-          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              Icon(
-                Icons.Default.HighQuality,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-              )
-              Text("Photo JPEG Quality", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            }
-            Surface(
-              shape = RoundedCornerShape(10.dp),
-              color = MaterialTheme.colorScheme.primaryContainer,
-            ) {
-              Text(
-                text = "${settings.effectiveJpegQuality}%",
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-              )
-            }
-          }
-          Text(
-            "95% gives visually identical photos at ~2× smaller file size; 100% disables JPEG loss.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-              PhotoQuality.entries.forEach { pq ->
-                val active = settings.effectiveJpegQuality == pq.jpegQuality
-                val shortLabel = when (pq) {
-                  PhotoQuality.MAX -> "100%"
-                  PhotoQuality.HIGH -> "95%"
-                  PhotoQuality.MEDIUM -> "78%"
-                  PhotoQuality.LOW -> "55%"
-                }
-                Box(
-                  modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
-                    .clickable {
-                      viewModel.updateSettings {
-                        it.copy(photoQuality = pq, customJpegQuality = pq.jpegQuality)
-                      }
-                    }
-                    .padding(vertical = 7.dp),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Text(
-                    text = shortLabel,
-                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                  )
-                }
-              }
-            }
-          }
-          Slider(
-            value = settings.effectiveJpegQuality.toFloat(),
-            onValueChange = { v ->
-              val pct = v.toInt().coerceIn(50, 100)
-              val matched = PhotoQuality.entries.minByOrNull { kotlin.math.abs(it.jpegQuality - pct) } ?: PhotoQuality.HIGH
-              viewModel.updateSettings {
-                it.copy(photoQuality = matched, customJpegQuality = pct)
-              }
-            },
-            valueRange = 50f..100f,
-          )
-        }
-      }
-
-      // Group 2: Capture Controls & Behavior
-      item {
-        val enabledCount = listOf(
-          settings.saveOriginalPhoto,
-          settings.mirrorFrontCamera,
-          settings.showCameraLevel,
-          settings.askNoteAfterCapture,
-          settings.quickShareAfterCapture,
-        ).count { it }
-        SettingsGroupCard(
-          title = "Capture Controls & Behavior",
-          subtitle = "Tap: ${settings.touchAction.label} • Vol: ${settings.volumeButtonAction.label} • $enabledCount/5 on",
-          icon = Icons.Default.Tune,
-          expanded = expandCaptureControls,
-          onToggle = { expandCaptureControls = !expandCaptureControls },
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            SettingDropdownField(
-              label = "Screen Tap",
-              selectedText = settings.touchAction.label,
-              options = TouchAction.entries,
-              optionLabel = { it.label },
-              isSelected = { it == settings.touchAction },
-              onSelect = { ta -> viewModel.updateSettings { it.copy(touchAction = ta) } },
-              modifier = Modifier.weight(1f),
-            )
-            SettingDropdownField(
-              label = "Volume Key",
-              selectedText = settings.volumeButtonAction.label,
-              options = VolumeButtonAction.entries,
-              optionLabel = { it.label },
-              isSelected = { it == settings.volumeButtonAction },
-              onSelect = { va -> viewModel.updateSettings { it.copy(volumeButtonAction = va) } },
-              modifier = Modifier.weight(1f),
-            )
-          }
-          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-          SettingSwitchRow(
-            title = "Save Original Unstamped Photo",
-            subtitle = "Also keep a clean copy without GPS stamp",
-            checked = settings.saveOriginalPhoto,
-            onCheckedChange = { v -> viewModel.updateSettings { it.copy(saveOriginalPhoto = v) } },
-          )
-          SettingSwitchRow(
-            title = "Mirror Front Camera",
-            subtitle = "Flip selfie captures horizontally like preview",
-            checked = settings.mirrorFrontCamera,
-            onCheckedChange = { v -> viewModel.updateSettings { it.copy(mirrorFrontCamera = v) } },
-          )
-          SettingSwitchRow(
-            title = "Show Camera Horizon Level",
-            subtitle = "Display tilt alignment indicator on viewfinder",
-            checked = settings.showCameraLevel,
-            onCheckedChange = { v -> viewModel.updateSettings { it.copy(showCameraLevel = v) } },
-          )
-          SettingSwitchRow(
-            title = "Ask for Note After Every Photo",
-            subtitle = "Prompt for a field note right after shooting",
-            checked = settings.askNoteAfterCapture,
-            onCheckedChange = { v -> viewModel.updateSettings { it.copy(askNoteAfterCapture = v) } },
-          )
-          SettingSwitchRow(
-            title = "Quick Share After Capture",
-            subtitle = "Open share sheet immediately once saved",
-            checked = settings.quickShareAfterCapture,
-            onCheckedChange = { v -> viewModel.updateSettings { it.copy(quickShareAfterCapture = v) } },
-          )
-        }
-      }
-
-      // Group 3: Project Profiles & Folders
-      item {
-        val activeProf = settings.projectProfiles.firstOrNull { it.id == settings.activeProfileId }?.name ?: "None"
-        SettingsGroupCard(
-          title = "Project Profiles & Folders",
-          subtitle = "Folder: ${settings.activeFolderName} • Profile: $activeProf",
-          icon = Icons.Default.Folder,
-          expanded = expandProjectsFolders,
-          onToggle = { expandProjectsFolders = !expandProjectsFolders },
-        ) {
-          SectionOverline("One-Tap Site Profiles")
-          settings.projectProfiles.forEach { prof ->
-            val isActive = settings.activeProfileId == prof.id
-            Surface(
-              shape = RoundedCornerShape(14.dp),
-              color = if (isActive) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-              } else {
-                MaterialTheme.colorScheme.surface
-              },
-              border = BorderStroke(
-                width = 1.dp,
-                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-              ),
-              modifier = Modifier
-                .fillMaxWidth()
-                .clickable { viewModel.applyProjectProfile(prof) },
-            ) {
-              Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(prof.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                  Text(
-                    "Folder: ${prof.folderName} • Tag: ${prof.reportingTag} • ${prof.template.displayName.replace(" Template", "")}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-                if (isActive) {
-                  Icon(Icons.Default.CheckCircle, contentDescription = "Active Profile", tint = MaterialTheme.colorScheme.primary)
-                }
-                IconButton(onClick = { viewModel.deleteProjectProfile(prof.id) }) {
-                  Icon(Icons.Default.Delete, contentDescription = "Delete Profile")
-                }
-              }
-            }
-          }
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-              value = newProfileName,
-              onValueChange = { newProfileName = it },
-              label = { Text("Save Current Setup as Profile") },
-              singleLine = true,
-              modifier = Modifier.weight(1f),
-            )
-            Button(onClick = {
-              if (newProfileName.isNotBlank()) {
-                viewModel.saveCurrentAsProfile(newProfileName)
-                newProfileName = ""
-              }
-            }) {
-              Text("Save")
-            }
-          }
-
-          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-          SectionOverline("Save Folder (Pictures/GPS Map Camera)")
-          SettingDropdownField(
-            label = "Active Folder",
-            leadingIcon = Icons.Default.FolderOpen,
-            selectedText = settings.activeFolderName,
-            options = settings.customFolders,
-            optionLabel = { it },
-            isSelected = { it == settings.activeFolderName },
-            onSelect = { folder -> viewModel.updateSettings { it.copy(activeFolderName = folder) } },
-          )
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-              value = newFolderName,
-              onValueChange = { newFolderName = it },
-              label = { Text("New Folder Name") },
-              singleLine = true,
-              modifier = Modifier.weight(1f),
-            )
-            OutlinedButton(onClick = {
-              val clean = newFolderName.trim()
-              if (clean.isNotBlank() && clean !in settings.customFolders) {
-                viewModel.updateSettings {
-                  it.copy(customFolders = it.customFolders + clean, activeFolderName = clean)
-                }
-                newFolderName = ""
-              }
-            }) {
-              Text("Create")
-            }
-          }
-        }
-      }
-
-      // Group 4: Custom File Name Builder
-      item {
-        val fn = settings.fileNameConfig
-        val preview = FileNameBuilder.buildMediaFileName(
-          fn, resolvedLoc, settings.stampConfig.noteText, settings.stampConfig.fullPlusCode
-        )
-        SettingsGroupCard(
-          title = "File Naming Rules",
-          subtitle = "Preview: $preview.jpg",
-          icon = Icons.Default.Description,
-          expanded = expandFileNaming,
-          onToggle = { expandFileNaming = !expandFileNaming },
-        ) {
-          Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-              Text("Live Filename Preview", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              Text("$preview.jpg", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
-            }
-          }
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-              value = fn.prefix,
-              onValueChange = { v -> viewModel.updateSettings { it.copy(fileNameConfig = fn.copy(prefix = v)) } },
-              label = { Text("Prefix") },
-              singleLine = true,
-              modifier = Modifier.weight(1f),
-            )
-            OutlinedTextField(
-              value = fn.suffix,
-              onValueChange = { v -> viewModel.updateSettings { it.copy(fileNameConfig = fn.copy(suffix = v)) } },
-              label = { Text("Suffix") },
-              singleLine = true,
-              modifier = Modifier.weight(1f),
-            )
-          }
-          OutlinedTextField(
-            value = fn.custom1,
-            onValueChange = { v -> viewModel.updateSettings { it.copy(fileNameConfig = fn.copy(custom1 = v)) } },
-            label = { Text("Custom Name 1") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          SectionOverline("Filename Token Order")
-          fn.tokens.forEachIndexed { idx, token ->
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Switch(
-                checked = token.enabled,
-                onCheckedChange = { en ->
-                  val list = fn.tokens.toMutableList()
-                  list[idx] = token.copy(enabled = en)
-                  viewModel.updateSettings { it.copy(fileNameConfig = fn.copy(tokens = list)) }
-                },
+              OutlinedTextField(
+                value = newFolderName,
+                onValueChange = { newFolderName = it },
+                label = { Text("New folder name") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
               )
-              Text(token.type.label, modifier = Modifier.weight(1f).padding(start = 8.dp), fontSize = 14.sp)
-              IconButton(
-                enabled = idx > 0,
-                onClick = {
-                  val list = fn.tokens.toMutableList()
-                  val item = list.removeAt(idx)
-                  list.add(idx - 1, item)
-                  viewModel.updateSettings { it.copy(fileNameConfig = fn.copy(tokens = list)) }
-                },
-              ) {
-                Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up")
-              }
-              IconButton(
-                enabled = idx < fn.tokens.lastIndex,
-                onClick = {
-                  val list = fn.tokens.toMutableList()
-                  val item = list.removeAt(idx)
-                  list.add(idx + 1, item)
-                  viewModel.updateSettings { it.copy(fileNameConfig = fn.copy(tokens = list)) }
-                },
-              ) {
-                Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down")
-              }
-            }
-          }
-        }
-      }
-
-      // Group 5: Saved Note / Hashtag Presets
-      item {
-        SettingsGroupCard(
-          title = "Saved Note & Hashtag Presets",
-          subtitle = "${notes.size} preset(s) saved • Tap one to apply",
-          icon = Icons.Default.EditNote,
-          expanded = expandNotePresets,
-          onToggle = { expandNotePresets = !expandNotePresets },
-        ) {
-          notes.forEach { n ->
-            Surface(
-              shape = RoundedCornerShape(14.dp),
-              color = MaterialTheme.colorScheme.surface,
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-              modifier = Modifier.fillMaxWidth().clickable {
-                viewModel.updateStampConfig { it.copy(noteText = n.content, showNote = true) }
-                viewModel.setBanner("Applied note: ${n.title}")
-              },
-            ) {
-              Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(n.title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                  Text(n.content, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(onClick = { viewModel.settingsRepo.deleteNote(n.id) }) {
-                  Icon(Icons.Default.Delete, contentDescription = "Delete Note")
-                }
-              }
-            }
-          }
-          OutlinedTextField(
-            value = newNoteTitle,
-            onValueChange = { newNoteTitle = it },
-            label = { Text("Note Title") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          OutlinedTextField(
-            value = newNoteBody,
-            onValueChange = { newNoteBody = it },
-            label = { Text("Note / Hashtag Text") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          Button(onClick = {
-            if (newNoteTitle.isNotBlank() || newNoteBody.isNotBlank()) {
-              viewModel.settingsRepo.addNote(
-                NotePreset(
-                  id = UUID.randomUUID().toString(),
-                  title = newNoteTitle.ifBlank { "Note" },
-                  content = newNoteBody,
-                )
-              )
-              newNoteTitle = ""
-              newNoteBody = ""
-            }
-          }) {
-            Text("Add Note Preset")
-          }
-        }
-      }
-
-      // Group 6: Appearance & User Guide
-      item {
-        SettingsGroupCard(
-          title = "App Theme & Quick Guide",
-          subtitle = "Theme: ${settings.themeMode.label}",
-          icon = Icons.Default.Palette,
-          expanded = expandAppearanceGuide,
-          onToggle = { expandAppearanceGuide = !expandAppearanceGuide },
-        ) {
-          SettingDropdownField(
-            label = "App Theme",
-            leadingIcon = Icons.Default.Palette,
-            selectedText = settings.themeMode.label,
-            options = ThemeMode.entries,
-            optionLabel = { it.label },
-            optionDetail = { tm ->
-              when (tm) {
-                ThemeMode.SYSTEM -> "Follow Android system dark/light theme"
-                ThemeMode.LIGHT -> "Crisp daylight interface"
-                ThemeMode.DARK -> "Low-glare dark field interface"
-              }
-            },
-            isSelected = { it == settings.themeMode },
-            onSelect = { tm -> viewModel.updateSettings { it.copy(themeMode = tm) } },
-          )
-          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-          SectionOverline("Quick User Guide")
-          Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-              Text("• Templates: Tap the live stamp card or Templates icon to switch between 6 templates and 24+ fields.", style = MaterialTheme.typography.bodySmall)
-              Text("• Geofenced Locations: Pin sites on the map and either restrict to radius or apply manually anytime.", style = MaterialTheme.typography.bodySmall)
-              Text("• Reports: Export branded PDF Photo Reports, Before/After PDFs, Word, Excel, or KML/KMZ files.", style = MaterialTheme.typography.bodySmall)
-            }
-          }
-        }
-      }
-
-      // Group 7: App Updates & Version (GitHub version.json OTA)
-      item {
-        val updateAvailable = updateState.availableUpdate
-        SettingsGroupCard(
-          title = "App Updates & Version",
-          subtitle = if (updateAvailable != null) {
-            "New v${updateAvailable.versionName} available (Current: v${BuildConfig.VERSION_NAME})"
-          } else {
-            "Installed v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • ${updateState.statusText}"
-          },
-          icon = Icons.Default.SystemUpdate,
-          expanded = expandAppUpdates,
-          onToggle = { expandAppUpdates = !expandAppUpdates },
-        ) {
-          SettingSwitchRow(
-            title = "Auto-Check Updates on Launch",
-            subtitle = "Checks GitHub version.json when opening the camera",
-            checked = settings.autoCheckUpdates,
-            onCheckedChange = { v -> viewModel.updateSettings { it.copy(autoCheckUpdates = v) } },
-          )
-
-          Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = if (updateAvailable != null) {
-              MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-            } else {
-              MaterialTheme.colorScheme.surface
-            },
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-              Text(
-                "Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
-              )
-              Text(updateState.statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-              if (updateAvailable != null && updateAvailable.releaseNotes.isNotBlank()) {
-                Text(
-                  "What's New in v${updateAvailable.versionName}: ${updateAvailable.releaseNotes}",
-                  style = MaterialTheme.typography.bodySmall,
-                )
-              }
-              if (updateState.downloading) {
-                val mbDone = String.format(Locale.US, "%.1f MB", updateState.downloadedBytes / (1024f * 1024f))
-                val mbTot = if (updateState.totalBytes > 0) {
-                  String.format(Locale.US, " / %.1f MB", updateState.totalBytes / (1024f * 1024f))
-                } else ""
-                LinearProgressIndicator(
-                  progress = { (updateState.downloadProgress / 100f).coerceIn(0f, 1f) },
-                  modifier = Modifier.fillMaxWidth(),
-                )
-                Text("Downloading ${updateState.downloadProgress}% ($mbDone$mbTot)", style = MaterialTheme.typography.bodySmall)
-              }
-              updateState.errorMessage?.let { err ->
-                Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-              }
-            }
-          }
-
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            OutlinedButton(
-              enabled = !updateState.checking && !updateState.downloading,
-              onClick = { viewModel.checkForUpdates(manual = true) },
-              modifier = Modifier.weight(1f),
-            ) {
-              Text(if (updateState.checking) "Checking…" else "Check Now")
-            }
-            if (updateAvailable != null) {
               Button(
-                enabled = !updateState.downloading,
+                enabled = newFolderName.isNotBlank(),
                 onClick = {
-                  viewModel.downloadAndInstallUpdate { apkFile ->
-                    if (AppUpdateManager.canInstallPackages(context)) {
-                      context.startActivity(AppUpdateManager.buildInstallApkIntent(context, apkFile))
-                    } else {
-                      pendingApkInstallFile = apkFile
-                      unknownAppsLauncher.launch(AppUpdateManager.buildUnknownSourcesSettingsIntent(context))
+                  val clean = newFolderName.trim()
+                  if (clean.isNotBlank()) {
+                    viewModel.updateSettings {
+                      it.copy(
+                        customFolders = (it.customFolders + clean).distinct(),
+                        activeFolderName = clean,
+                      )
                     }
+                    newFolderName = ""
                   }
                 },
+              ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Add")
+              }
+            }
+          }
+
+          SettingsSheet.PROFILES -> {
+            var newProfileName by remember { mutableStateOf("") }
+            SheetHeader("Project Profiles", "Quick presets for field sites")
+            settings.projectProfiles.forEach { prof ->
+              val isActive = settings.activeProfileId == prof.id
+              Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceContainer,
+                border = if (isActive) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(14.dp))
+                  .clickable { viewModel.applyProjectProfile(prof) },
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(prof.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(
+                      "${prof.folderName} • ${prof.reportingTag}",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  if (isActive) {
+                    Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                  }
+                  IconButton(onClick = { viewModel.deleteProjectProfile(prof.id) }) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                  }
+                }
+              }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              OutlinedTextField(
+                value = newProfileName,
+                onValueChange = { newProfileName = it },
+                label = { Text("Save current as profile") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+              Button(
+                enabled = newProfileName.isNotBlank(),
+                onClick = {
+                  viewModel.saveCurrentAsProfile(newProfileName.trim())
+                  newProfileName = ""
+                },
+              ) { Text("Save") }
+            }
+          }
+
+          SettingsSheet.NAMING -> {
+            val fn = settings.fileNameConfig
+            SheetHeader("File Naming", "Preview & token order")
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = MaterialTheme.colorScheme.surfaceContainer,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = "$namingPreview.jpg",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(12.dp),
+              )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedTextField(
+                value = fn.prefix,
+                onValueChange = { v -> viewModel.updateSettings { it.copy(fileNameConfig = fn.copy(prefix = v)) } },
+                label = { Text("Prefix") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+              OutlinedTextField(
+                value = fn.suffix,
+                onValueChange = { v -> viewModel.updateSettings { it.copy(fileNameConfig = fn.copy(suffix = v)) } },
+                label = { Text("Suffix") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+            }
+            OutlinedTextField(
+              value = fn.custom1,
+              onValueChange = { v -> viewModel.updateSettings { it.copy(fileNameConfig = fn.copy(custom1 = v)) } },
+              label = { Text("Custom Tag") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            fn.tokens.forEachIndexed { idx, tok ->
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Text(tok.type.label, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                IconButton(
+                  enabled = idx > 0,
+                  onClick = {
+                    val list = fn.tokens.toMutableList()
+                    val item = list.removeAt(idx)
+                    list.add(idx - 1, item)
+                    viewModel.updateSettings { it.copy(fileNameConfig = fn.copy(tokens = list)) }
+                  },
+                  modifier = Modifier.size(32.dp),
+                ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Up", modifier = Modifier.size(16.dp)) }
+                IconButton(
+                  enabled = idx < fn.tokens.lastIndex,
+                  onClick = {
+                    val list = fn.tokens.toMutableList()
+                    val item = list.removeAt(idx)
+                    list.add(idx + 1, item)
+                    viewModel.updateSettings { it.copy(fileNameConfig = fn.copy(tokens = list)) }
+                  },
+                  modifier = Modifier.size(32.dp),
+                ) { Icon(Icons.Default.ArrowDownward, contentDescription = "Down", modifier = Modifier.size(16.dp)) }
+                Switch(
+                  checked = tok.enabled,
+                  onCheckedChange = { enabled ->
+                    val list = fn.tokens.toMutableList()
+                    list[idx] = tok.copy(enabled = enabled)
+                    viewModel.updateSettings { it.copy(fileNameConfig = fn.copy(tokens = list)) }
+                  },
+                )
+              }
+            }
+          }
+
+          SettingsSheet.NOTES -> {
+            var newNoteTitle by remember { mutableStateOf("") }
+            var newNoteBody by remember { mutableStateOf("") }
+            SheetHeader("Note Presets", "Tap to apply to stamp")
+            notes.forEach { n ->
+              Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(14.dp))
+                  .clickable {
+                    viewModel.updateStampConfig { it.copy(noteText = n.content, showNote = true) }
+                    viewModel.setBanner("Applied note: ${n.title}")
+                    activeSheet = SettingsSheet.NONE
+                  },
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(n.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(
+                      n.content,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 2,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  IconButton(onClick = { viewModel.settingsRepo.deleteNote(n.id) }) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                  }
+                }
+              }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            OutlinedTextField(
+              value = newNoteTitle,
+              onValueChange = { newNoteTitle = it },
+              label = { Text("Title") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+              value = newNoteBody,
+              onValueChange = { newNoteBody = it },
+              label = { Text("Note text") },
+              modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+              enabled = newNoteTitle.isNotBlank() && newNoteBody.isNotBlank(),
+              modifier = Modifier.fillMaxWidth(),
+              onClick = {
+                viewModel.settingsRepo.addNote(
+                  NotePreset(
+                    id = UUID.randomUUID().toString(),
+                    title = newNoteTitle.trim(),
+                    content = newNoteBody.trim(),
+                  )
+                )
+                newNoteTitle = ""
+                newNoteBody = ""
+              },
+            ) { Text("Save Preset") }
+          }
+
+          SettingsSheet.THEME -> {
+            SheetHeader("Theme", "App appearance")
+            ThemeMode.entries.forEach { tm ->
+              OptionCheckRow(
+                label = tm.label,
+                selected = settings.themeMode == tm,
+                onClick = {
+                  viewModel.updateSettings { it.copy(themeMode = tm) }
+                  activeSheet = SettingsSheet.NONE
+                },
+              )
+            }
+          }
+
+          SettingsSheet.UPDATES -> {
+            SheetHeader("App Updates", "Installed v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
+            SheetSwitchRow("Auto-check on launch", settings.autoCheckUpdates) { v ->
+              viewModel.updateSettings { it.copy(autoCheckUpdates = v) }
+            }
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable {
+                  val next = !settings.includeBetaUpdates
+                  viewModel.updateSettings { it.copy(includeBetaUpdates = next) }
+                  viewModel.checkForUpdates(manual = true)
+                }
+                .padding(vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Text("Include Beta Releases", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                  BetaBadge()
+                }
+                Text(
+                  "Receive pre-release builds before stable rollout",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = settings.includeBetaUpdates,
+                onCheckedChange = { enabled ->
+                  viewModel.updateSettings { it.copy(includeBetaUpdates = enabled) }
+                  viewModel.checkForUpdates(manual = true)
+                },
+              )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Text(
+              text = updateState.statusText,
+              style = MaterialTheme.typography.bodySmall,
+              color = if (pendingUpdate != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+              fontWeight = if (pendingUpdate != null) FontWeight.SemiBold else FontWeight.Normal,
+            )
+
+            if (pendingUpdate != null) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Text(
+                  "What's New in v${pendingUpdate.versionName}",
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 15.sp,
+                )
+                if (pendingUpdate.isPrerelease) BetaBadge()
+              }
+              if (pendingUpdate.releaseNotes.isNotBlank()) {
+                ReleaseNotesCard(releaseNotes = pendingUpdate.releaseNotes)
+              }
+            }
+
+            if (updateState.downloading) {
+              val mbDone = String.format(Locale.US, "%.1f MB", updateState.downloadedBytes / (1024f * 1024f))
+              val mbTot = if (updateState.totalBytes > 0) {
+                String.format(Locale.US, " / %.1f MB", updateState.totalBytes / (1024f * 1024f))
+              } else ""
+              LinearProgressIndicator(
+                progress = { (updateState.downloadProgress / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+              )
+              Text(
+                "Downloading ${updateState.downloadProgress}% ($mbDone$mbTot)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              OutlinedButton(
+                enabled = !updateState.checking && !updateState.downloading,
+                onClick = { viewModel.checkForUpdates(manual = true) },
                 modifier = Modifier.weight(1f),
               ) {
-                Text(
-                  when {
-                    updateState.downloading -> "Downloading…"
-                    updateState.downloadedApkPath != null -> "Install v${updateAvailable.versionName}"
-                    else -> "Download & Install"
-                  }
-                )
+                Text(if (updateState.checking) "Checking…" else "Check Now")
+              }
+              if (pendingUpdate != null) {
+                Button(
+                  enabled = !updateState.downloading,
+                  onClick = {
+                    viewModel.downloadAndInstallUpdate { apkFile ->
+                      if (AppUpdateManager.canInstallPackages(context)) {
+                        context.startActivity(AppUpdateManager.buildInstallApkIntent(context, apkFile))
+                      } else {
+                        pendingApkInstallFile = apkFile
+                        unknownAppsLauncher.launch(AppUpdateManager.buildUnknownSourcesSettingsIntent(context))
+                      }
+                    }
+                  },
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Text(
+                    when {
+                      updateState.downloading -> "Downloading…"
+                      updateState.downloadedApkPath != null -> "Install Now"
+                      else -> "Download"
+                    }
+                  )
+                }
               }
             }
           }
+
+          SettingsSheet.NONE -> Unit
         }
       }
-
-      item { Spacer(Modifier.height(24.dp)) }
     }
   }
 }
 
 @Composable
-private fun SectionOverline(text: String) {
-  Text(
-    text = text.uppercase(Locale.US),
-    style = MaterialTheme.typography.labelSmall,
-    fontWeight = FontWeight.Bold,
-    letterSpacing = 0.6.sp,
-    color = MaterialTheme.colorScheme.onSurfaceVariant,
+private fun SettingsCategorySection(
+  title: String,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Text(
+      text = title.uppercase(Locale.US),
+      style = MaterialTheme.typography.labelSmall,
+      fontWeight = FontWeight.Bold,
+      letterSpacing = 1.0.sp,
+      color = MaterialTheme.colorScheme.primary,
+      modifier = Modifier.padding(start = 6.dp),
+    )
+    Surface(
+      shape = RoundedCornerShape(20.dp),
+      color = MaterialTheme.colorScheme.surfaceContainerLow,
+      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+  }
+}
+
+@Composable
+private fun SettingsRow(
+  icon: ImageVector,
+  title: String,
+  value: String,
+  highlightValue: Boolean = false,
+  badge: String? = null,
+  onClick: () -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable(onClick = onClick)
+      .padding(horizontal = 16.dp, vertical = 14.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(14.dp),
+  ) {
+    Surface(
+      shape = RoundedCornerShape(12.dp),
+      color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+      modifier = Modifier.size(38.dp),
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        Icon(
+          imageVector = icon,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.onPrimaryContainer,
+          modifier = Modifier.size(20.dp),
+        )
+      }
+    }
+    Column(modifier = Modifier.weight(1f)) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
+        if (badge != null) BetaBadge()
+      }
+    }
+    Text(
+      text = value,
+      style = MaterialTheme.typography.bodySmall,
+      fontWeight = if (highlightValue) FontWeight.SemiBold else FontWeight.Normal,
+      color = if (highlightValue) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+    Icon(
+      imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+      modifier = Modifier.size(20.dp),
+    )
+  }
+}
+
+@Composable
+private fun SettingsToggleRow(
+  icon: ImageVector,
+  title: String,
+  subtitle: String,
+  checked: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable { onCheckedChange(!checked) }
+      .padding(horizontal = 16.dp, vertical = 10.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(14.dp),
+  ) {
+    Surface(
+      shape = RoundedCornerShape(12.dp),
+      color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+      modifier = Modifier.size(38.dp),
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        Icon(
+          imageVector = icon,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.onPrimaryContainer,
+          modifier = Modifier.size(20.dp),
+        )
+      }
+    }
+    Column(modifier = Modifier.weight(1f)) {
+      Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
+      Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Switch(checked = checked, onCheckedChange = onCheckedChange)
+  }
+}
+
+@Composable
+private fun RowDivider() {
+  HorizontalDivider(
+    modifier = Modifier.padding(start = 68.dp, end = 16.dp),
+    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
   )
 }
 
 @Composable
-private fun SettingSwitchRow(
+private fun SheetHeader(title: String, subtitle: String) {
+  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Text(title, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = MaterialTheme.colorScheme.onSurface)
+    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  }
+}
+
+@Composable
+private fun SheetSwitchRow(
   title: String,
-  subtitle: String,
   checked: Boolean,
   onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -953,282 +999,59 @@ private fun SettingSwitchRow(
       .clickable { onCheckedChange(!checked) }
       .padding(vertical = 4.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
+    horizontalArrangement = Arrangement.SpaceBetween,
   ) {
-    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-      Text(title, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-      Text(
-        subtitle,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
-    }
+    Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
     Switch(checked = checked, onCheckedChange = onCheckedChange)
   }
 }
 
 @Composable
-private fun SettingsGroupCard(
-  title: String,
-  subtitle: String,
-  icon: ImageVector,
-  expanded: Boolean,
-  onToggle: () -> Unit,
-  content: @Composable () -> Unit,
-) {
-  val chevronRotation by animateFloatAsState(
-    targetValue = if (expanded) 180f else 0f,
-    animationSpec = tween(durationMillis = 200),
-    label = "groupChevron",
-  )
-
-  Surface(
-    shape = RoundedCornerShape(18.dp),
-    color = MaterialTheme.colorScheme.surfaceContainerLow,
-    border = BorderStroke(
-      width = 1.dp,
-      color = if (expanded) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-      } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-      },
-    ),
-    tonalElevation = 2.dp,
-    modifier = Modifier.fillMaxWidth(),
-  ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .clickable(onClick = onToggle)
-          .padding(horizontal = 14.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        Surface(
-          shape = RoundedCornerShape(12.dp),
-          color = MaterialTheme.colorScheme.primaryContainer,
-          modifier = Modifier.size(40.dp),
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(
-              imageVector = icon,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.onPrimaryContainer,
-              modifier = Modifier.size(21.dp),
-            )
-          }
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-          Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-          Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-        Surface(
-          shape = CircleShape,
-          color = MaterialTheme.colorScheme.surfaceContainerHigh,
-          modifier = Modifier.size(30.dp),
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(
-              imageVector = Icons.Default.KeyboardArrowDown,
-              contentDescription = if (expanded) "Collapse" else "Expand",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier
-                .size(18.dp)
-                .rotate(chevronRotation),
-            )
-          }
-        }
-      }
-      AnimatedVisibility(visible = expanded) {
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-          content()
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun <T> SettingDropdownField(
+private fun OptionCheckRow(
   label: String,
-  selectedText: String,
-  options: List<T>,
-  optionLabel: (T) -> String,
-  isSelected: (T) -> Boolean,
-  onSelect: (T) -> Unit,
-  modifier: Modifier = Modifier,
-  leadingIcon: ImageVector? = null,
-  optionDetail: ((T) -> String)? = null,
+  selected: Boolean,
+  detail: String? = null,
+  onClick: () -> Unit,
 ) {
-  var expanded by remember { mutableStateOf(false) }
-  var triggerWidthPx by remember { mutableIntStateOf(0) }
-  val density = LocalDensity.current
-  val chevronRot by animateFloatAsState(
-    targetValue = if (expanded) 180f else 0f,
-    animationSpec = tween(durationMillis = 180),
-    label = "dropdownChevron",
-  )
-
-  Box(
-    modifier = modifier.onGloballyPositioned { coords ->
-      triggerWidthPx = coords.size.width
-    },
+  Surface(
+    shape = RoundedCornerShape(14.dp),
+    color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else Color.Transparent,
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(14.dp))
+      .clickable(onClick = onClick),
   ) {
-    Surface(
-      shape = RoundedCornerShape(14.dp),
-      color = MaterialTheme.colorScheme.surface,
-      border = BorderStroke(
-        width = if (expanded) 1.5.dp else 1.dp,
-        color = if (expanded) {
-          MaterialTheme.colorScheme.primary
-        } else {
-          MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
-        },
-      ),
-      modifier = Modifier
-        .fillMaxWidth()
-        .clip(RoundedCornerShape(14.dp))
-        .clickable { expanded = true },
+    Row(
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Row(
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        if (leadingIcon != null) {
-          Surface(
-            shape = RoundedCornerShape(9.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-            modifier = Modifier.size(30.dp),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = leadingIcon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(16.dp),
-              )
-            }
-          }
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-          Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Text(
-            text = selectedText,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-        Surface(
-          shape = CircleShape,
-          color = if (expanded) {
-            MaterialTheme.colorScheme.primaryContainer
-          } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-          },
-          modifier = Modifier.size(26.dp),
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(
-              imageVector = Icons.Default.KeyboardArrowDown,
-              contentDescription = "Select $label",
-              tint = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier
-                .size(16.dp)
-                .rotate(chevronRot),
-            )
-          }
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          label,
+          fontSize = 14.sp,
+          fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+          color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        )
+        if (!detail.isNullOrBlank()) {
+          Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
       }
-    }
-
-    val menuMinWidth = with(density) { triggerWidthPx.toDp() }.coerceAtLeast(210.dp)
-    DropdownMenu(
-      expanded = expanded,
-      onDismissRequest = { expanded = false },
-      shape = RoundedCornerShape(16.dp),
-      containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-      tonalElevation = 8.dp,
-      shadowElevation = 12.dp,
-      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-      modifier = Modifier.widthIn(min = menuMinWidth),
-    ) {
-      options.forEach { opt ->
-        val checked = isSelected(opt)
-        val detail = optionDetail?.invoke(opt)
-        DropdownMenuItem(
+      if (selected) {
+        Box(
           modifier = Modifier
-            .padding(horizontal = 6.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-              if (checked) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-              } else {
-                Color.Transparent
-              },
-            ),
-          text = {
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-              Text(
-                text = optionLabel(opt),
-                fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
-                color = if (checked) {
-                  MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                  MaterialTheme.colorScheme.onSurface
-                },
-                fontSize = 14.sp,
-              )
-              if (!detail.isNullOrBlank()) {
-                Text(
-                  text = detail,
-                  style = MaterialTheme.typography.labelSmall,
-                  color = if (checked) {
-                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                  } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                  },
-                )
-              }
-            }
-          },
-          trailingIcon = if (checked) {
-            {
-              Icon(
-                imageVector = Icons.Default.CheckCircle,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-              )
-            }
-          } else null,
-          onClick = {
-            expanded = false
-            onSelect(opt)
-          },
-        )
+            .size(24.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            Icons.Default.Check,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(15.dp),
+          )
+        }
       }
     }
   }

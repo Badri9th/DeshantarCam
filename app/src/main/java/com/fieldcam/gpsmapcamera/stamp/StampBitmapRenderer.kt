@@ -361,7 +361,7 @@ object StampBitmapRenderer {
         this.typeface = typeface
         textAlign = Paint.Align.RIGHT
       }
-      canvas.drawText("Captured by GPS Map Camera", cardRect.right - padH, cardRect.bottom - 10f * scale, wmPaint)
+      canvas.drawText("Captured by DeshantarCam", cardRect.right - padH, cardRect.bottom - 10f * scale, wmPaint)
     }
 
     return outBmp
@@ -692,7 +692,7 @@ object StampBitmapRenderer {
         originalExif?.getAttribute(tag)?.let { targetExif.setAttribute(tag, it) }
       }
       val origModel = originalExif?.getAttribute(ExifInterface.TAG_MODEL) ?: Build.MODEL
-      targetExif.setAttribute(ExifInterface.TAG_MODEL, "$origModel :: GPS Map Camera")
+      targetExif.setAttribute(ExifInterface.TAG_MODEL, "$origModel :: DeshantarCam")
       targetExif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, resolvedLoc.fullAddress)
 
       val stampDate = Date(timestampMs)
@@ -712,11 +712,11 @@ object StampBitmapRenderer {
       targetExif.saveAttributes()
     }
 
-    val safeFolder = folderName.ifBlank { "GPS Map Camera" }
-    val relPath = if (safeFolder == "GPS Map Camera") {
-      "${Environment.DIRECTORY_PICTURES}/GPS Map Camera"
+    val safeFolder = folderName.ifBlank { "DeshantarCam" }
+    val relPath = if (safeFolder == "DeshantarCam" || safeFolder == "GPS Map Camera") {
+      "${Environment.DIRECTORY_PICTURES}/DeshantarCam"
     } else {
-      "${Environment.DIRECTORY_PICTURES}/GPS Map Camera/$safeFolder"
+      "${Environment.DIRECTORY_PICTURES}/DeshantarCam/$safeFolder"
     }
 
     val values = ContentValues().apply {

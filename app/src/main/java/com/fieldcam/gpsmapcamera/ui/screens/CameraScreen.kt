@@ -68,11 +68,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -113,6 +116,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -164,6 +168,8 @@ import com.fieldcam.gpsmapcamera.model.TouchAction
 import com.fieldcam.gpsmapcamera.model.VideoQualityOption
 import com.fieldcam.gpsmapcamera.stamp.StampBitmapRenderer
 import com.fieldcam.gpsmapcamera.ui.MainViewModel
+import com.fieldcam.gpsmapcamera.ui.components.BetaBadge
+import com.fieldcam.gpsmapcamera.ui.components.ReleaseNotesCard
 import com.fieldcam.gpsmapcamera.ui.components.LiveStampOverlay
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
@@ -576,7 +582,7 @@ fun CameraScreen(
       put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
       put(
         MediaStore.Video.Media.RELATIVE_PATH,
-        "${Environment.DIRECTORY_MOVIES}/GPS Map Camera/${settings.activeFolderName}",
+        "${Environment.DIRECTORY_MOVIES}/DeshantarCam/${settings.activeFolderName}",
       )
     }
     val builder = MediaStoreOutputOptions.Builder(
@@ -2075,16 +2081,38 @@ fun CameraScreen(
     if (updateState.showStartupDialog && pendingUpdate != null) {
       AlertDialog(
         onDismissRequest = { if (!pendingUpdate.mandatory && !updateState.downloading) viewModel.dismissUpdatePopup() },
-        title = { Text("Update Available • v${pendingUpdate.versionName}") },
-        text = {
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        title = {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
             Text(
-              "Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) → Latest: v${pendingUpdate.versionName} (Build ${pendingUpdate.versionCode})",
+              "What's New • v${pendingUpdate.versionName}",
+              fontSize = 18.sp,
+              fontWeight = FontWeight.Bold,
+            )
+            if (pendingUpdate.isPrerelease) {
+              BetaBadge()
+            }
+          }
+        },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+              "v${BuildConfig.VERSION_NAME} → v${pendingUpdate.versionName}" +
+                if (pendingUpdate.publishedAt.isNotBlank()) "  •  ${pendingUpdate.publishedAt}" else "",
               fontSize = 12.sp,
-              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              fontWeight = FontWeight.Medium,
             )
             if (pendingUpdate.releaseNotes.isNotBlank()) {
-              Text(pendingUpdate.releaseNotes, fontSize = 13.sp)
+              Column(
+                modifier = Modifier
+                  .heightIn(max = 260.dp)
+                  .verticalScroll(rememberScrollState()),
+              ) {
+                ReleaseNotesCard(releaseNotes = pendingUpdate.releaseNotes)
+              }
             }
             if (updateState.downloading) {
               val mbDone = String.format(Locale.US, "%.1f MB", updateState.downloadedBytes / (1024f * 1024f))
@@ -2093,9 +2121,13 @@ fun CameraScreen(
               } else ""
               LinearProgressIndicator(
                 progress = { (updateState.downloadProgress / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
               )
-              Text("Downloading ${updateState.downloadProgress}% ($mbDone$mbTot)", fontSize = 12.sp)
+              Text(
+                "Downloading ${updateState.downloadProgress}% ($mbDone$mbTot)",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
             }
             updateState.errorMessage?.let { err ->
               Text(err, color = Color(0xFFDC2626), fontSize = 12.sp)

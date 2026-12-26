@@ -36,7 +36,7 @@ class SettingsRepository(context: Context) {
 
   private fun loadNotes(): List<NotePreset> {
     val raw = prefs.getString(KEY_NOTES, null) ?: return listOf(
-      NotePreset("default_1", "Site Inspection", "Captured by GPS Map Camera"),
+      NotePreset("default_1", "Site Inspection", "Captured by DeshantarCam"),
       NotePreset("default_2", "Progress Check", "#SiteProgress #Verified"),
     )
     return runCatching { json.decodeFromString<List<NotePreset>>(raw) }.getOrDefault(emptyList())

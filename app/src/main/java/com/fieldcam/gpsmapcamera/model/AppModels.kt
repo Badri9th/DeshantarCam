@@ -336,7 +336,7 @@ fun defaultProjectProfiles(): List<ProjectProfile> = listOf(
   ProjectProfile(
     id = "prof_general",
     name = "Daily Log",
-    folderName = "GPS Map Camera",
+    folderName = "DeshantarCam",
     noteText = "",
     reportingTag = "LOG",
     template = StampTemplateType.CLASSIC,
@@ -346,8 +346,8 @@ fun defaultProjectProfiles(): List<ProjectProfile> = listOf(
 @Serializable
 data class AppSettings(
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
-  val activeFolderName: String = "GPS Map Camera",
-  val customFolders: List<String> = listOf("GPS Map Camera", "Site Survey", "Inspection"),
+  val activeFolderName: String = "DeshantarCam",
+  val customFolders: List<String> = listOf("DeshantarCam", "Site Survey", "Inspection"),
   val touchAction: TouchAction = TouchAction.FOCUS,
   val volumeButtonAction: VolumeButtonAction = VolumeButtonAction.CAPTURE,
   val photoQuality: PhotoQuality = PhotoQuality.HIGH,
@@ -372,6 +372,7 @@ data class AppSettings(
   val qrScanEnabled: Boolean = false,
   val videoWithVoice: Boolean = true,
   val autoCheckUpdates: Boolean = true,
+  val includeBetaUpdates: Boolean = false,
   val selectedManualLocationId: String? = null,
   val activeProfileId: String? = null,
   val projectProfiles: List<ProjectProfile> = defaultProjectProfiles(),

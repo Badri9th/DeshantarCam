@@ -335,7 +335,7 @@ object ReportGenerators {
     val sb = StringBuilder()
     sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
     sb.append("<kml xmlns=\"http://www.opengis.net/kml/2.2\">\n<Document>\n")
-    sb.append("  <name>${escapeXml(title.ifBlank { "GPS Map Camera Report" })}</name>\n")
+    sb.append("  <name>${escapeXml(title.ifBlank { "DeshantarCam Report" })}</name>\n")
     sb.append("  <open>1</open>\n")
     if (includeRouteLine && items.size >= 2) {
       sb.append("  <Style id=\"routePath\"><LineStyle><color>ff00b4ff</color><width>4</width></LineStyle></Style>\n")

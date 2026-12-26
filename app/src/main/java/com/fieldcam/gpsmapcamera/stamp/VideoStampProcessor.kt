@@ -304,7 +304,7 @@ object VideoStampProcessor {
         put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
         put(
           MediaStore.Video.Media.RELATIVE_PATH,
-          "${Environment.DIRECTORY_MOVIES}/GPS Map Camera/${settings.activeFolderName}",
+          "${Environment.DIRECTORY_MOVIES}/DeshantarCam/${settings.activeFolderName}",
         )
         put(MediaStore.Video.Media.DATE_TAKEN, timestampMs)
         put(MediaStore.Video.Media.IS_PENDING, 1)

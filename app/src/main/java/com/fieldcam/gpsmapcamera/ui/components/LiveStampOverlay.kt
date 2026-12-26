@@ -332,7 +332,7 @@ fun LiveStampOverlay(
             Spacer(Modifier.height(1.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
               Text(
-                text = "GPS Map Camera",
+                text = "DeshantarCam",
                 color = textColor.copy(alpha = 0.65f),
                 fontSize = stampSp(8f),
                 fontFamily = fontFamily,

@@ -7,17 +7,25 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: "Semantic version name (e.g. 1.0.1)"
+        description: "Semantic version name (e.g. 1.1.0 or 1.2.0-beta.1)"
         required: true
-        default: "1.0.0"
+        default: "1.1.0"
       version_code:
         description: "Integer versionCode (leave blank to auto-use git commit count)"
         required: false
         default: ""
-      release_notes:
-        description: "Release changelog shown in GitHub Release and in-app update dialog"
+      channel:
+        description: "Release channel"
+        type: choice
         required: false
-        default: "Bug fixes, camera & UI improvements."
+        default: "stable"
+        options:
+          - stable
+          - beta
+      release_notes:
+        description: "Optional custom What's New notes (leave blank to auto-generate from commits)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -40,25 +48,98 @@ jobs:
           java-version: "21"
           cache: gradle
 
-      - name: Resolve Release Version
+      - name: Resolve Release Version & Professional Changelog
         id: ver
         shell: bash
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             VNAME="${{ github.event.inputs.version_name }}"
             VCODE="${{ github.event.inputs.version_code }}"
-            NOTES="${{ github.event.inputs.release_notes }}"
+            CUSTOM_NOTES="${{ github.event.inputs.release_notes }}"
+            CHANNEL="${{ github.event.inputs.channel }}"
           else
             VNAME="${GITHUB_REF_NAME#v}"
             VCODE=""
-            NOTES="Release v${VNAME}"
+            CUSTOM_NOTES=""
+            if [[ "$VNAME" == *"beta"* || "$VNAME" == *"alpha"* || "$VNAME" == *"rc"* ]]; then
+              CHANNEL="beta"
+            else
+              CHANNEL="stable"
+            fi
           fi
+
+          if [[ "$VNAME" == *"beta"* || "$VNAME" == *"alpha"* || "$VNAME" == *"rc"* ]]; then
+            IS_PRE="true"
+          elif [ "$CHANNEL" = "beta" ]; then
+            IS_PRE="true"
+          else
+            IS_PRE="false"
+          fi
+
           if [ -z "$VCODE" ]; then
             VCODE=$(git rev-list --count HEAD)
           fi
+
+          if [ -n "$CUSTOM_NOTES" ]; then
+            printf '%s\n' "$CUSTOM_NOTES" > release_notes.md
+          else
+            PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
+            if [ -n "$PREV_TAG" ]; then
+              RANGE="${PREV_TAG}..HEAD"
+            else
+              RANGE="HEAD~15..HEAD"
+            fi
+            python3 - "$RANGE" "$VNAME" "$IS_PRE" > release_notes.md <<'PY'
+          import re, subprocess, sys
+          rng, vname, is_pre = sys.argv[1], sys.argv[2], sys.argv[3] == "true"
+          raw = subprocess.check_output(["git", "log", rng, "--pretty=format:%s"], text=True, errors="replace").splitlines()
+          features, improvements, fixes, other = [], [], [], []
+          skip_re = re.compile(r"^(merge |bump |ci:|chore\(release\))", re.I)
+          for line in raw:
+              line = line.strip()
+              if not line or skip_re.match(line):
+                  continue
+              clean = re.sub(r"^v?\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?\s*[:\-]\s*", "", line).strip()
+              low = clean.lower()
+              if any(k in low for k in ("add ", "new ", "feat", "beta", "toggle", "support ", "introduce")):
+                  features.append(clean)
+              elif any(k in low for k in ("fix", "bug", "crash", "resolve", "error", "remove sparkle", "stuck")):
+                  fixes.append(clean)
+              elif any(k in low for k in ("redesign", "rename", "update", "improve", "refactor", "polish", "center", "enlarge", "rebuild", "theme", "watermark", "ui")):
+                  improvements.append(clean)
+              else:
+                  other.append(clean)
+
+          out = []
+          if is_pre:
+              out.append("> **Beta Pre-Release** — Thank you for testing upcoming DeshantarCam features! You can toggle Beta Updates anytime in **Settings → Updates**.")
+              out.append("")
+          if features:
+              out.append("### New Features")
+              out.extend(f"- {x[0].upper() + x[1:]}" for x in features)
+              out.append("")
+          if improvements:
+              out.append("### Improvements")
+              out.extend(f"- {x[0].upper() + x[1:]}" for x in improvements)
+              out.append("")
+          if fixes:
+              out.append("### Bug Fixes")
+              out.extend(f"- {x[0].upper() + x[1:]}" for x in fixes)
+              out.append("")
+          if other:
+              out.append("### Other Changes")
+              out.extend(f"- {x[0].upper() + x[1:]}" for x in other)
+              out.append("")
+          if not (features or improvements or fixes or other):
+              out.append("### What's New")
+              out.append("- Performance improvements, stability updates, and minor bug fixes.")
+          print("\n".join(out).strip())
+          PY
+          fi
+
           echo "version_name=${VNAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VCODE}" >> "$GITHUB_OUTPUT"
-          echo "release_notes=${NOTES}" >> "$GITHUB_OUTPUT"
+          echo "is_pre=${IS_PRE}" >> "$GITHUB_OUTPUT"
           echo "tag_name=v${VNAME}" >> "$GITHUB_OUTPUT"
 
       - name: Decode Release Keystore from Secrets
@@ -96,42 +177,67 @@ jobs:
         env:
           OUT_VCODE: ${{ steps.ver.outputs.version_code }}
           OUT_VNAME: ${{ steps.ver.outputs.version_name }}
-          OUT_NOTES: ${{ steps.ver.outputs.release_notes }}
+          OUT_PRE: ${{ steps.ver.outputs.is_pre }}
           OUT_REPO: ${{ github.repository }}
         run: |
           mkdir -p release-assets
-          cp app/build/outputs/apk/release/app-release.apk release-assets/DeshantarCam-release.apk
-          cp app/build/outputs/apk/release/app-release.apk "release-assets/DeshantarCam-v${OUT_VNAME}-release.apk"
-          python3 - <<'PY'
-          import datetime, json, os
+          APK_NAME="DeshantarCam-v${OUT_VNAME}-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "release-assets/${APK_NAME}"
+          if [ "$OUT_PRE" != "true" ]; then
+            cp app/build/outputs/apk/release/app-release.apk release-assets/DeshantarCam-release.apk
+          fi
+          python3 - "$APK_NAME" <<'PY'
+          import datetime, json, os, sys
+          apk_name = sys.argv[1]
+          is_pre = os.environ["OUT_PRE"] == "true"
+          vname = os.environ["OUT_VNAME"]
+          repo = os.environ["OUT_REPO"]
+          with open("release_notes.md", "r", encoding="utf-8") as nf:
+              notes = nf.read().strip()
+          apk_url = (
+              f"https://github.com/{repo}/releases/download/v{vname}/{apk_name}"
+              if is_pre
+              else f"https://github.com/{repo}/releases/latest/download/DeshantarCam-release.apk"
+          )
           manifest = {
               "versionCode": int(os.environ["OUT_VCODE"]),
-              "versionName": os.environ["OUT_VNAME"],
-              "apkUrl": f"https://github.com/{os.environ['OUT_REPO']}/releases/latest/download/DeshantarCam-release.apk",
-              "releaseNotes": os.environ["OUT_NOTES"],
+              "versionName": vname,
+              "apkUrl": apk_url,
+              "releaseNotes": notes,
               "mandatory": False,
               "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
+              "isPrerelease": is_pre,
           }
-          with open("release-assets/version.json", "w", encoding="utf-8") as f:
+          filename = "version-beta.json" if is_pre else "version.json"
+          with open(f"release-assets/{filename}", "w", encoding="utf-8") as f:
               json.dump(manifest, f, indent=2)
           PY
+
+      - name: Build Release Body
+        id: body
+        run: |
+          {
+            cat release_notes.md
+            echo ""
+            echo "---"
+            echo "### Downloads"
+            echo "- **Signed APK:** \`DeshantarCam-v${{ steps.ver.outputs.version_name }}-release.apk\` (supports in-place upgrades without uninstalling)."
+            if [ "${{ steps.ver.outputs.is_pre }}" = "true" ]; then
+              echo "- **Update Manifest:** \`version-beta.json\` (delivered to users with **Beta Updates** enabled)."
+            else
+              echo "- **Latest Stable:** \`DeshantarCam-release.apk\` & \`version.json\`."
+            fi
+          } > release_body.md
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag_name }}
-          name: "DeshantarCam v${{ steps.ver.outputs.version_name }}"
-          body: |
-            ${{ steps.ver.outputs.release_notes }}
-
-            ### Downloads
-            - **`DeshantarCam-release.apk`** / **`DeshantarCam-v${{ steps.ver.outputs.version_name }}-release.apk`**: Signed release APK (supports in-place upgrades over previous signed releases without uninstalling).
-            - **`version.json`**: Metadata manifest checked by the in-app auto-updater.
-          generate_release_notes: true
-          files: |
-            release-assets/DeshantarCam-release.apk
-            release-assets/DeshantarCam-v${{ steps.ver.outputs.version_name }}-release.apk
-            release-assets/version.json
+          name: "DeshantarCam v${{ steps.ver.outputs.version_name }}${{ steps.ver.outputs.is_pre == 'true' && ' (Beta)' || '' }}"
+          prerelease: ${{ steps.ver.outputs.is_pre == 'true' }}
+          body_path: release_body.md
+          generate_release_notes: false
+          files: release-assets/*
 
       - name: Clean up decoded keystore
         if: always()
