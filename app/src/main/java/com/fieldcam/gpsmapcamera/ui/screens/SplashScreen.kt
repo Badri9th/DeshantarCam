@@ -3,8 +3,6 @@ package com.fieldcam.gpsmapcamera.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,10 +66,8 @@ fun SplashScreen(
     LottieAnimation(
       composition = composition,
       progress = { progress },
-      contentScale = ContentScale.Fit,
-      modifier = Modifier
-        .fillMaxWidth(0.85f)
-        .aspectRatio(1f),
+      contentScale = ContentScale.Crop,
+      modifier = Modifier.fillMaxSize(),
     )
   }
 }
