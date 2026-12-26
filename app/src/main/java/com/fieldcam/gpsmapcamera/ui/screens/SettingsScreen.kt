@@ -3,6 +3,7 @@ package com.fieldcam.gpsmapcamera.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,11 +33,18 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
@@ -73,12 +81,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fieldcam.gpsmapcamera.BuildConfig
+import com.fieldcam.gpsmapcamera.R
 import com.fieldcam.gpsmapcamera.data.AppUpdateManager
 import com.fieldcam.gpsmapcamera.data.CameraCapabilitiesHelper
 import com.fieldcam.gpsmapcamera.data.DeviceCameraSpecs
@@ -108,6 +121,7 @@ private enum class SettingsSheet {
   NOTES,
   THEME,
   UPDATES,
+  ABOUT,
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -117,6 +131,7 @@ fun SettingsScreen(
   onBack: () -> Unit,
 ) {
   val context = LocalContext.current
+  val uriHandler = LocalUriHandler.current
   val settings by viewModel.settings.collectAsState()
   val resolvedLoc by viewModel.resolvedLocation.collectAsState()
   val notes by viewModel.notes.collectAsState()
@@ -270,6 +285,18 @@ fun SettingsScreen(
               viewModel.updateSettings { it.copy(includeBetaUpdates = enabled) }
               viewModel.checkForUpdates(manual = true)
             },
+          )
+        }
+      }
+
+      // ABOUT
+      item {
+        SettingsCategorySection("About") {
+          SettingsRow(
+            icon = Icons.Default.Info,
+            title = "About DeshantarCam",
+            value = "Badri9th",
+            onClick = { activeSheet = SettingsSheet.ABOUT },
           )
         }
       }
@@ -843,6 +870,179 @@ fun SettingsScreen(
             }
           }
 
+          SettingsSheet.ABOUT -> {
+            Column(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(76.dp)
+                  .clip(RoundedCornerShape(22.dp))
+                  .background(MaterialTheme.colorScheme.surfaceContainer),
+                contentAlignment = Alignment.Center,
+              ) {
+                Image(
+                  painter = painterResource(id = R.drawable.ic_splash_logo),
+                  contentDescription = "DeshantarCam",
+                  contentScale = ContentScale.Fit,
+                  modifier = Modifier.size(60.dp),
+                )
+              }
+              Text(
+                text = "DeshantarCam",
+                fontWeight = FontWeight.Bold,
+                fontSize = 22.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+              )
+              Text(
+                text = "Geo-tag camera & mapping for field surveys, site inspections, and documentation.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 12.dp),
+              )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Surface(
+              shape = RoundedCornerShape(16.dp),
+              color = MaterialTheme.colorScheme.surfaceContainer,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                Surface(
+                  shape = CircleShape,
+                  color = MaterialTheme.colorScheme.primaryContainer,
+                  modifier = Modifier.size(44.dp),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector = Icons.Default.Person,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                      modifier = Modifier.size(24.dp),
+                    )
+                  }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "Badri Nath Choudhary",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  Text(
+                    text = "Developer • @Badri9th",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+            }
+
+            Surface(
+              shape = RoundedCornerShape(16.dp),
+              color = MaterialTheme.colorScheme.surfaceContainer,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(modifier = Modifier.fillMaxWidth()) {
+                AboutLinkRow(
+                  icon = Icons.Default.Code,
+                  label = "GitHub",
+                  handle = "github.com/Badri9th",
+                  onClick = { runCatching { uriHandler.openUri("https://github.com/Badri9th") } },
+                )
+                HorizontalDivider(
+                  modifier = Modifier.padding(start = 54.dp, end = 14.dp),
+                  color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                )
+                AboutLinkRow(
+                  icon = Icons.Default.Language,
+                  label = "LinkedIn",
+                  handle = "Badri Nath Choudhary",
+                  onClick = {
+                    runCatching {
+                      uriHandler.openUri("https://www.linkedin.com/in/badri-nath-choudhary-9b15a61b8/")
+                    }
+                  },
+                )
+                HorizontalDivider(
+                  modifier = Modifier.padding(start = 54.dp, end = 14.dp),
+                  color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                )
+                AboutLinkRow(
+                  icon = Icons.Default.PhotoCamera,
+                  label = "Instagram",
+                  handle = "@badri9th",
+                  onClick = { runCatching { uriHandler.openUri("https://www.instagram.com/badri9th/") } },
+                )
+                HorizontalDivider(
+                  modifier = Modifier.padding(start = 54.dp, end = 14.dp),
+                  color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                )
+                AboutLinkRow(
+                  icon = Icons.Default.Email,
+                  label = "Email",
+                  handle = "badri9th@gmail.com",
+                  onClick = { runCatching { uriHandler.openUri("mailto:badri9th@gmail.com") } },
+                )
+              }
+            }
+
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              color = MaterialTheme.colorScheme.surfaceContainer,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Default.PrivacyTip,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(18.dp).padding(top = 1.dp),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(
+                    text = "Privacy Note",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  Text(
+                    text = "All photos, videos, GPS data, and notes stay locally on your device. No account, no tracking, and no cloud uploads.",
+                    style = MaterialTheme.typography.bodySmall,
+                    lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+            }
+
+            OutlinedButton(
+              onClick = { runCatching { uriHandler.openUri("https://github.com/Badri9th/DeshantarCam") } },
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text("View Source & Releases on GitHub")
+            }
+          }
+
           SettingsSheet.NONE -> Unit
         }
       }
@@ -1003,6 +1203,48 @@ private fun SheetSwitchRow(
   ) {
     Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
     Switch(checked = checked, onCheckedChange = onCheckedChange)
+  }
+}
+
+@Composable
+private fun AboutLinkRow(
+  icon: ImageVector,
+  label: String,
+  handle: String,
+  onClick: () -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable(onClick = onClick)
+      .padding(horizontal = 14.dp, vertical = 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Surface(
+      shape = RoundedCornerShape(10.dp),
+      color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+      modifier = Modifier.size(32.dp),
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        Icon(
+          imageVector = icon,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.onPrimaryContainer,
+          modifier = Modifier.size(17.dp),
+        )
+      }
+    }
+    Column(modifier = Modifier.weight(1f)) {
+      Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+      Text(handle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Icon(
+      imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+      modifier = Modifier.size(18.dp),
+    )
   }
 }
 

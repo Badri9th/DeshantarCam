@@ -9,6 +9,8 @@ import android.graphics.Bitmap
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.PorterDuff
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
 import android.location.Location
 import android.os.Build
 import android.os.Environment
@@ -23,6 +25,11 @@ import android.view.Surface
 import android.view.View
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.CaptureRequestOptions
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
@@ -169,8 +176,14 @@ import com.fieldcam.gpsmapcamera.model.VideoQualityOption
 import com.fieldcam.gpsmapcamera.stamp.StampBitmapRenderer
 import com.fieldcam.gpsmapcamera.ui.MainViewModel
 import com.fieldcam.gpsmapcamera.ui.components.BetaBadge
-import com.fieldcam.gpsmapcamera.ui.components.ReleaseNotesCard
+import com.fieldcam.gpsmapcamera.ui.components.DeshantarAmber
+import com.fieldcam.gpsmapcamera.ui.components.DeshantarAmberBright
 import com.fieldcam.gpsmapcamera.ui.components.LiveStampOverlay
+import com.fieldcam.gpsmapcamera.ui.components.ProCameraState
+import com.fieldcam.gpsmapcamera.ui.components.ProControlType
+import com.fieldcam.gpsmapcamera.ui.components.ProRadialDialToolbar
+import com.fieldcam.gpsmapcamera.ui.components.ProWbOptions
+import com.fieldcam.gpsmapcamera.ui.components.ReleaseNotesCard
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
@@ -188,7 +201,8 @@ import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.hypot
 
-@OptIn(ExperimentalFoundationApi::class)
+@kotlin.OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalCamera2Interop::class)
 @Composable
 fun CameraScreen(
   viewModel: MainViewModel,
@@ -439,10 +453,16 @@ fun CameraScreen(
     }
   }
 
-  // Exposure hardware bounds
+  // Exposure & Camera2 Pro hardware bounds
   var evMinIndex by remember { mutableIntStateOf(-4) }
   var evMaxIndex by remember { mutableIntStateOf(4) }
   var evStepSize by remember { mutableFloatStateOf(0.5f) }
+  var proExpanded by remember { mutableStateOf(false) }
+  var activeProControl by remember { mutableStateOf<ProControlType?>(null) }
+  var proState by remember { mutableStateOf(ProCameraState()) }
+  var proMaxFocusDiopters by remember { mutableFloatStateOf(8f) }
+  var proIsoRange by remember { mutableStateOf(100..3200) }
+  var proShutterRangeNs by remember { mutableStateOf(250_000L..1_000_000_000L) }
 
   // Hold stable binding rotation when recording so an active recording isn't interrupted by rotating
   var bindSurfaceRotation by remember { mutableIntStateOf(targetSurfaceRotation) }
@@ -467,6 +487,52 @@ fun CameraScreen(
   var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
   var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
   var cameraRef by remember { mutableStateOf<Camera?>(null) }
+  // Keep Camera2 Pro hardware ranges synced with the active camera lens
+  LaunchedEffect(cameraRef) {
+    val cam = cameraRef ?: return@LaunchedEffect
+    runCatching {
+      val info = Camera2CameraInfo.from(cam.cameraInfo)
+      val minFocus = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
+      if (minFocus != null && minFocus > 0f) proMaxFocusDiopters = minFocus
+      val isoR = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+      if (isoR != null) proIsoRange = isoR.lower..isoR.upper
+      val expR = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+      if (expR != null) proShutterRangeNs = expR.lower..expR.upper
+    }
+  }
+  // Apply real Camera2Interop manual Focus, Shutter, ISO, WB & EV controls
+  LaunchedEffect(proState, cameraRef) {
+    val cam = cameraRef ?: return@LaunchedEffect
+    runCatching {
+      cam.cameraControl.setExposureCompensationIndex(proState.evIndex.coerceIn(evMinIndex, evMaxIndex))
+      val c2Ctrl = Camera2CameraControl.from(cam.cameraControl)
+      if (!proState.hasAnyManualOverride) {
+        c2Ctrl.clearCaptureRequestOptions()
+      } else {
+        val builder = CaptureRequestOptions.Builder()
+        val fd = proState.focusDistance
+        if (fd != null) {
+          builder.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+          builder.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, fd)
+        }
+        if (proState.iso != null || proState.shutterTimeNs != null) {
+          builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+          proState.iso?.let { isoVal ->
+            builder.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, isoVal)
+          }
+          proState.shutterTimeNs?.let { shutterVal ->
+            builder.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, shutterVal)
+          }
+        }
+        if (proState.wbIndex != 0) {
+          ProWbOptions.getOrNull(proState.wbIndex)?.let { wb ->
+            builder.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, wb.awbMode)
+          }
+        }
+        c2Ctrl.setCaptureRequestOptions(builder.build())
+      }
+    }
+  }
   DisposableEffect(cameraRef, lifecycleOwner) {
     val cam = cameraRef
     if (cam == null) {
@@ -1330,22 +1396,7 @@ fun CameraScreen(
           Icon(
             Icons.Default.QrCodeScanner,
             contentDescription = qrLabel,
-            tint = if (settings.qrScanEnabled) Color(0xFF38BDF8) else Color.White,
-          )
-        }
-
-        val evLabel = "Exposure (EV) & Brightness"
-        TooltipIconButton(
-          rotationDeg = uiRot,
-          onLongClick = { showTooltip(evLabel) },
-          onClick = { showExposurePanel = !showExposurePanel },
-        ) {
-          Icon(
-            Icons.Default.Brightness6,
-            contentDescription = evLabel,
-            tint = if (showExposurePanel || settings.evIndex != 0 || abs(settings.brightnessOffset) > 0.01f || settings.isEvLocked || settings.isBrightnessLocked) {
-              Color(0xFFFACC15)
-            } else Color.White,
+            tint = if (settings.qrScanEnabled) DeshantarAmber else Color.White,
           )
         }
 
@@ -1357,7 +1408,7 @@ fun CameraScreen(
         ) {
           Text(
             text = "FX",
-            color = if (settings.activeFilter != CameraFilter.NORMAL) Color(0xFF38BDF8) else Color.White,
+            color = if (settings.activeFilter != CameraFilter.NORMAL) DeshantarAmber else Color.White,
             fontWeight = FontWeight.ExtraBold,
             fontSize = 13.sp,
           )
@@ -1590,12 +1641,12 @@ fun CameraScreen(
       )
     }
 
-    // Bottom Stamp + Shutter + Feature Bar
+    // Bottom Stamp + Photon-style Pro Radial Dial + Shutter + Feature Bar
     Column(
       modifier = Modifier
         .align(Alignment.BottomCenter)
         .fillMaxWidth()
-        .background(Color.Black.copy(alpha = 0.60f))
+        .background(Color(0xCC0E151D))
         .navigationBarsPadding()
         .padding(bottom = 8.dp),
     ) {
@@ -1615,7 +1666,30 @@ fun CameraScreen(
         }
       }
 
-      // Ultrawide / Optical Zoom Preset Pills + Slider + Quick EV/Bright pill
+      // Photon Camera-style Collapsible Pro Toolbar + Curved Radial Scrub Dial
+      ProRadialDialToolbar(
+        expanded = proExpanded,
+        onToggleExpanded = {
+          proExpanded = !proExpanded
+          if (!proExpanded) activeProControl = null
+        },
+        activeControl = activeProControl,
+        onSelectControl = { activeProControl = it },
+        proState = proState,
+        maxFocusDiopters = proMaxFocusDiopters,
+        isoRange = proIsoRange,
+        shutterRangeNs = proShutterRangeNs,
+        evRange = evMinIndex..evMaxIndex,
+        evStepSize = evStepSize,
+        onUpdateState = { next ->
+          proState = next
+          if (next.evIndex != settings.evIndex) {
+            viewModel.updateSettings { it.copy(evIndex = next.evIndex) }
+          }
+        },
+      )
+
+      // Sleek Zoom Preset Pills + Slider
       val zoomPresets = remember(minZoomRatio, maxZoomRatio) {
         buildList {
           if (minZoomRatio <= 0.85f) {
@@ -1629,7 +1703,7 @@ fun CameraScreen(
         }
       }
       Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
@@ -1640,7 +1714,7 @@ fun CameraScreen(
               .graphicsLayer { rotationZ = uiRot }
               .height(26.dp)
               .clip(RoundedCornerShape(13.dp))
-              .background(if (isClose) Color(0xFFFACC15) else Color.White.copy(alpha = 0.18f))
+              .background(if (isClose) DeshantarAmber else Color.White.copy(alpha = 0.14f))
               .combinedClickable(
                 onClick = {
                   val targetZoom = valZoom.coerceIn(minZoomRatio, maxZoomRatio)
@@ -1665,128 +1739,104 @@ fun CameraScreen(
           valueRange = minZoomRatio..maxZoomRatio.coerceAtLeast(minZoomRatio + 0.5f),
           modifier = Modifier.weight(1f).height(24.dp),
         )
-        Box(
-          modifier = Modifier
-            .graphicsLayer { rotationZ = uiRot }
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color.White.copy(alpha = 0.14f))
-            .combinedClickable(
-              onClick = { showExposurePanel = !showExposurePanel },
-              onLongClick = { showTooltip("Open Exposure (EV) & Brightness") },
-            )
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        ) {
-          val lockTag = if (settings.isEvLocked || settings.isBrightnessLocked) "🔒 " else ""
-          Text("${lockTag}EV", color = Color(0xFFFACC15), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        }
       }
 
-      // Quick Tools Bar: Profile | Reports
+      // Clean Mode Bar: Profile | PHOTO | VIDEO | Audio | Switch | Reports
       Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.Center,
           modifier = Modifier
-            .weight(1f)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.14f))
+            .background(Color.White.copy(alpha = 0.10f))
             .combinedClickable(
               onClick = { showProfileDialog = true },
               onLongClick = { showTooltip("One-Tap Project / Site Profiles") },
             )
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .padding(horizontal = 8.dp, vertical = 5.dp),
         ) {
-          Icon(Icons.Default.Layers, contentDescription = "Site Profile", tint = Color(0xFF34D399), modifier = Modifier.size(14.dp))
-          Spacer(Modifier.width(5.dp))
-          val activeProfName = settings.projectProfiles.firstOrNull { it.id == settings.activeProfileId }?.name ?: "PROFILE"
-          Text(activeProfName.take(12).uppercase(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+          Icon(Icons.Default.Layers, contentDescription = "Site Profile", tint = DeshantarAmber, modifier = Modifier.size(14.dp))
+          Spacer(Modifier.width(4.dp))
+          val activeProfName = settings.projectProfiles.firstOrNull { it.id == settings.activeProfileId }?.name ?: "SITE"
+          Text(activeProfName.take(8).uppercase(), color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
 
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.Center,
-          modifier = Modifier
-            .weight(1f)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.14f))
-            .combinedClickable(
-              onClick = onOpenReports,
-              onLongClick = { showTooltip("PDF, Before/After & KML/KMZ Reports") },
-            )
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        ) {
-          Icon(Icons.Default.Assessment, contentDescription = "Reports", tint = Color(0xFFFBBF24), modifier = Modifier.size(14.dp))
-          Spacer(Modifier.width(5.dp))
-          Text("REPORTS", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        }
-      }
-
-      // Mode Bar: PHOTO | VIDEO | Audio | Switch Camera
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(
-          text = "PHOTO",
-          color = if (!isVideoMode) Color.Black else Color.White.copy(alpha = 0.7f),
-          fontWeight = FontWeight.Bold,
-          fontSize = 12.sp,
-          modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (!isVideoMode) Color(0xFFFACC15) else Color.Transparent)
-            .combinedClickable(
-              enabled = !isRecordingVideo,
-              onClick = { isVideoMode = false },
-              onLongClick = { showTooltip("Photo Capture Mode") },
-            )
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-          text = "VIDEO",
-          color = if (isVideoMode) Color.White else Color.White.copy(alpha = 0.7f),
-          fontWeight = FontWeight.Bold,
-          fontSize = 12.sp,
-          modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (isVideoMode) Color(0xFFDC2626) else Color.Transparent)
-            .combinedClickable(
-              enabled = !isRecordingVideo,
-              onClick = { isVideoMode = true },
-              onLongClick = { showTooltip("Video Recording Mode (with Live GPS Stamp)") },
-            )
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        )
-        if (isVideoMode) {
-          TooltipIconButton(
-            rotationDeg = uiRot,
-            onLongClick = { showTooltip(if (settings.videoWithVoice) "Video Microphone: On" else "Video Microphone: Muted") },
-            onClick = {
-              if (!isRecordingVideo) {
-                viewModel.updateSettings { it.copy(videoWithVoice = !it.videoWithVoice) }
-              }
-            },
-          ) {
-            Icon(
-              if (settings.videoWithVoice) Icons.Default.Mic else Icons.Default.MicOff,
-              contentDescription = "Video Audio",
-              tint = Color.White,
-              modifier = Modifier.size(18.dp),
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            text = "PHOTO",
+            color = if (!isVideoMode) Color.Black else Color.White.copy(alpha = 0.72f),
+            fontWeight = FontWeight.Bold,
+            fontSize = 11.5.sp,
+            modifier = Modifier
+              .clip(RoundedCornerShape(12.dp))
+              .background(if (!isVideoMode) DeshantarAmber else Color.Transparent)
+              .combinedClickable(
+                enabled = !isRecordingVideo,
+                onClick = { isVideoMode = false },
+                onLongClick = { showTooltip("Photo Capture Mode") },
+              )
+              .padding(horizontal = 12.dp, vertical = 4.dp),
+          )
+          Spacer(Modifier.width(4.dp))
+          Text(
+            text = "VIDEO",
+            color = if (isVideoMode) Color.White else Color.White.copy(alpha = 0.72f),
+            fontWeight = FontWeight.Bold,
+            fontSize = 11.5.sp,
+            modifier = Modifier
+              .clip(RoundedCornerShape(12.dp))
+              .background(if (isVideoMode) Color(0xFFDC2626) else Color.Transparent)
+              .combinedClickable(
+                enabled = !isRecordingVideo,
+                onClick = { isVideoMode = true },
+                onLongClick = { showTooltip("Video Recording Mode (with Live GPS Stamp)") },
+              )
+              .padding(horizontal = 12.dp, vertical = 4.dp),
+          )
+          if (isVideoMode) {
+            TooltipIconButton(
+              rotationDeg = uiRot,
+              onLongClick = { showTooltip(if (settings.videoWithVoice) "Video Microphone: On" else "Video Microphone: Muted") },
+              onClick = {
+                if (!isRecordingVideo) {
+                  viewModel.updateSettings { it.copy(videoWithVoice = !it.videoWithVoice) }
+                }
+              },
+            ) {
+              Icon(
+                if (settings.videoWithVoice) Icons.Default.Mic else Icons.Default.MicOff,
+                contentDescription = "Video Audio",
+                tint = Color.White,
+                modifier = Modifier.size(18.dp),
+              )
+            }
           }
         }
-        Spacer(Modifier.width(12.dp))
-        TooltipIconButton(
-          rotationDeg = uiRot,
-          onLongClick = { showTooltip("Switch Front / Rear Camera") },
-          onClick = { if (!isRecordingVideo) isFrontCamera = !isFrontCamera },
-        ) {
-          Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White, modifier = Modifier.size(20.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+              .clip(RoundedCornerShape(10.dp))
+              .background(Color.White.copy(alpha = 0.10f))
+              .combinedClickable(
+                onClick = onOpenReports,
+                onLongClick = { showTooltip("PDF, Before/After & KML/KMZ Reports") },
+              )
+              .padding(horizontal = 8.dp, vertical = 5.dp),
+          ) {
+            Icon(Icons.Default.Assessment, contentDescription = "Reports", tint = DeshantarAmberBright, modifier = Modifier.size(14.dp))
+          }
+          TooltipIconButton(
+            rotationDeg = uiRot,
+            onLongClick = { showTooltip("Switch Front / Rear Camera") },
+            onClick = { if (!isRecordingVideo) isFrontCamera = !isFrontCamera },
+          ) {
+            Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White, modifier = Modifier.size(20.dp))
+          }
         }
       }
 
@@ -1871,7 +1921,7 @@ fun CameraScreen(
                 onLongClick = { showTooltip("Edit Address & Saved Map Locations") },
               ),
           ) {
-            Icon(Icons.Default.LocationOn, contentDescription = "Map Data", tint = Color(0xFF34D399))
+            Icon(Icons.Default.LocationOn, contentDescription = "Map Data", tint = DeshantarAmberBright)
             Text("Map Data", color = Color.White, fontSize = 10.sp)
           }
         }
@@ -1910,7 +1960,7 @@ fun CameraScreen(
               modifier = Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
-                .background(if (isVideoMode) Color(0xFFDC2626) else Color(0xFFFACC15)),
+                .background(if (isVideoMode) Color(0xFFDC2626) else DeshantarAmber),
             )
           }
         }
@@ -1951,7 +2001,7 @@ fun CameraScreen(
                 onLongClick = { showTooltip("Add GPS Stamp to Existing Photos & Videos") },
               ),
           ) {
-            Icon(Icons.Default.AddLocationAlt, contentDescription = "Add GPS Stamp", tint = Color(0xFF38BDF8))
+            Icon(Icons.Default.AddLocationAlt, contentDescription = "Add GPS Stamp", tint = DeshantarAmber)
             Text(
               "Add Stamp",
               color = Color.White,
@@ -1971,7 +2021,7 @@ fun CameraScreen(
               onLongClick = { showTooltip("Stamp Templates & Customizer") },
             ),
         ) {
-          Icon(Icons.Default.Style, contentDescription = "Template", tint = Color(0xFF38BDF8))
+          Icon(Icons.Default.Style, contentDescription = "Template", tint = DeshantarAmber)
           Text("Template", color = Color.White, fontSize = 10.sp)
         }
       }
