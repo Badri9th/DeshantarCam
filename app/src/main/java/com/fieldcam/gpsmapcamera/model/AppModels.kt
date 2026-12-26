@@ -99,6 +99,16 @@ enum class ThemeMode(val label: String) {
   SYSTEM("System Default"),
   LIGHT("Light"),
   DARK("Dark"),
+  AMOLED("True Black (AMOLED)"),
+}
+
+@Serializable
+enum class AccentColorOption(val label: String, val darkArgb: Long, val lightArgb: Long) {
+  AMBER("Amber Gold", 0xFFFFA726, 0xFFD97706),
+  BLUE("Sky Blue", 0xFF38BDF8, 0xFF0284C7),
+  EMERALD("Emerald", 0xFF34D399, 0xFF059669),
+  CORAL("Coral Red", 0xFFFB7185, 0xFFE11D48),
+  MONO("Pure White", 0xFFF8FAFC, 0xFF0F172A),
 }
 
 @Serializable
@@ -346,6 +356,7 @@ fun defaultProjectProfiles(): List<ProjectProfile> = listOf(
 @Serializable
 data class AppSettings(
   val themeMode: ThemeMode = ThemeMode.SYSTEM,
+  val accentColor: AccentColorOption = AccentColorOption.AMBER,
   val activeFolderName: String = "DeshantarCam",
   val customFolders: List<String> = listOf("DeshantarCam", "Site Survey", "Inspection"),
   val touchAction: TouchAction = TouchAction.FOCUS,

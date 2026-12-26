@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
       var selectedMediaItem by remember { mutableStateOf<MediaItem?>(null) }
       var editingSavedLocation by remember { mutableStateOf<SavedLocation?>(null) }
 
-      GpsMapCameraTheme(themeMode = settings.themeMode) {
+      GpsMapCameraTheme(themeMode = settings.themeMode, accentColor = settings.accentColor) {
         val navController = rememberNavController()
         NavHost(navController = navController, startDestination = "splash") {
           composable("splash") {

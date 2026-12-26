@@ -96,6 +96,7 @@ import com.fieldcam.gpsmapcamera.data.AppUpdateManager
 import com.fieldcam.gpsmapcamera.data.CameraCapabilitiesHelper
 import com.fieldcam.gpsmapcamera.data.DeviceCameraSpecs
 import com.fieldcam.gpsmapcamera.data.FileNameBuilder
+import com.fieldcam.gpsmapcamera.model.AccentColorOption
 import com.fieldcam.gpsmapcamera.model.CameraAspectRatio
 import com.fieldcam.gpsmapcamera.model.NotePreset
 import com.fieldcam.gpsmapcamera.model.PhotoQuality
@@ -257,8 +258,8 @@ fun SettingsScreen(
         SettingsCategorySection("Appearance") {
           SettingsRow(
             icon = Icons.Default.Palette,
-            title = "Theme",
-            value = settings.themeMode.label,
+            title = "Theme & Accent",
+            value = "${settings.themeMode.label.substringBefore(" ")} • ${settings.accentColor.label.substringBefore(" ")}",
             onClick = { activeSheet = SettingsSheet.THEME },
           )
         }
@@ -737,16 +738,55 @@ fun SettingsScreen(
           }
 
           SettingsSheet.THEME -> {
-            SheetHeader("Theme", "App appearance")
+            SheetHeader("Theme & Accent", "Choose mode & brand color")
+            Text("Mode", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             ThemeMode.entries.forEach { tm ->
               OptionCheckRow(
                 label = tm.label,
                 selected = settings.themeMode == tm,
-                onClick = {
-                  viewModel.updateSettings { it.copy(themeMode = tm) }
-                  activeSheet = SettingsSheet.NONE
-                },
+                onClick = { viewModel.updateSettings { it.copy(themeMode = tm) } },
               )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Text("Accent Color", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+              AccentColorOption.entries.forEach { acc ->
+                val isSelected = settings.accentColor == acc
+                val swatchColor = Color(acc.darkArgb)
+                Column(
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                  modifier = Modifier.clickable {
+                    viewModel.updateSettings { it.copy(accentColor = acc) }
+                  },
+                ) {
+                  Box(
+                    modifier = Modifier
+                      .size(40.dp)
+                      .clip(CircleShape)
+                      .background(swatchColor)
+                      .then(
+                        if (isSelected) Modifier.padding(2.dp) else Modifier
+                      ),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    if (isSelected) {
+                      Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        tint = if (acc == AccentColorOption.MONO) Color.Black else Color(0xFF1A1000),
+                        modifier = Modifier.size(20.dp),
+                      )
+                    }
+                  }
+                  Text(
+                    text = acc.label.substringBefore(" "),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
             }
           }
 

@@ -1231,22 +1231,28 @@ fun CameraScreen(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        // 1. Flash (Auto / ON always-lit torch / Off)
+        // 1. Flash (uniform 40dp circle — ONLY icon rotates!)
         val flashLabel = when (flashMode) {
           ImageCapture.FLASH_MODE_ON -> "Flash: On"
           ImageCapture.FLASH_MODE_OFF -> "Flash: Off"
           else -> "Flash: Auto"
         }
-        TooltipIconButton(
-          rotationDeg = uiRot,
-          onLongClick = { showTooltip(flashLabel) },
-          onClick = {
-            flashMode = when (flashMode) {
-              ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
-              ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
-              else -> ImageCapture.FLASH_MODE_AUTO
-            }
-          },
+        Box(
+          modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(if (flashMode == ImageCapture.FLASH_MODE_ON) DeshantarAmber.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.14f))
+            .combinedClickable(
+              onClick = {
+                flashMode = when (flashMode) {
+                  ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+                  ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
+                  else -> ImageCapture.FLASH_MODE_AUTO
+                }
+              },
+              onLongClick = { showTooltip(flashLabel) },
+            ),
+          contentAlignment = Alignment.Center,
         ) {
           Icon(
             imageVector = when (flashMode) {
@@ -1256,83 +1262,76 @@ fun CameraScreen(
             },
             contentDescription = flashLabel,
             tint = if (flashMode == ImageCapture.FLASH_MODE_ON) DeshantarAmber else Color.White,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = uiRot },
           )
         }
 
-        // 2. Aspect Ratio pill (drops sleek horizontal pill bar right below)
+        // 2. Aspect Ratio (uniform 40dp circle — ONLY text rotates, never clips into status bar!)
         val ratioOpen = activeTopMenu == "aspect"
-        Row(
+        Box(
           modifier = Modifier
-            .graphicsLayer { rotationZ = uiRot }
-            .clip(RoundedCornerShape(16.dp))
+            .size(40.dp)
+            .clip(CircleShape)
             .background(if (ratioOpen) DeshantarAmber else Color.White.copy(alpha = 0.14f))
             .combinedClickable(
               onClick = { activeTopMenu = if (ratioOpen) "" else "aspect" },
               onLongClick = { showTooltip("Aspect Ratio (${settings.aspectRatio.label})") },
-            )
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ),
+          contentAlignment = Alignment.Center,
         ) {
           Text(
             text = settings.aspectRatio.label,
             color = if (ratioOpen) Color(0xFF1A1000) else Color.White,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-          )
-          Icon(
-            imageVector = Icons.Default.ArrowDropDown,
-            contentDescription = "Aspect Ratio",
-            tint = if (ratioOpen) Color(0xFF1A1000) else Color.White,
-            modifier = Modifier.size(16.dp),
+            maxLines = 1,
+            modifier = Modifier.graphicsLayer { rotationZ = uiRot },
           )
         }
 
-        // 3. Timer pill (drops sleek horizontal pill bar right below)
+        // 3. Timer (uniform 40dp circle — ONLY icon/label rotates!)
         val timerOpen = activeTopMenu == "timer"
-        Row(
+        Box(
           modifier = Modifier
-            .graphicsLayer { rotationZ = uiRot }
-            .clip(RoundedCornerShape(16.dp))
+            .size(40.dp)
+            .clip(CircleShape)
             .background(
               when {
                 timerOpen -> DeshantarAmber
-                settings.timerSeconds > 0 -> DeshantarAmber.copy(alpha = 0.25f)
+                settings.timerSeconds > 0 -> DeshantarAmber.copy(alpha = 0.24f)
                 else -> Color.White.copy(alpha = 0.14f)
               }
             )
             .combinedClickable(
               onClick = { activeTopMenu = if (timerOpen) "" else "timer" },
               onLongClick = { showTooltip("Shutter Timer") },
-            )
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ),
+          contentAlignment = Alignment.Center,
         ) {
-          Icon(
-            Icons.Default.Timer,
-            contentDescription = "Timer",
-            tint = if (timerOpen) Color(0xFF1A1000) else if (settings.timerSeconds > 0) DeshantarAmberBright else Color.White,
-            modifier = Modifier.size(18.dp),
-          )
           if (settings.timerSeconds > 0) {
             Text(
               "${settings.timerSeconds}s",
               color = if (timerOpen) Color(0xFF1A1000) else DeshantarAmberBright,
-              fontSize = 11.sp,
+              fontSize = 12.sp,
               fontWeight = FontWeight.Bold,
+              modifier = Modifier.graphicsLayer { rotationZ = uiRot },
+            )
+          } else {
+            Icon(
+              Icons.Default.Timer,
+              contentDescription = "Timer",
+              tint = if (timerOpen) Color(0xFF1A1000) else Color.White,
+              modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = uiRot },
             )
           }
         }
 
-        // 4. More (▾) dropdown holding Grid, FX Filters, QR Scanner & Settings
+        // 4. More (uniform 40dp circle — ONLY arrow rotates!)
         val moreOpen = activeTopMenu == "more" || activeTopMenu == "fx"
         val hasMoreActive = settings.gridMode != GridMode.NONE || settings.qrScanEnabled || settings.activeFilter != CameraFilter.NORMAL
         Box(
           modifier = Modifier
-            .graphicsLayer { rotationZ = uiRot }
-            .size(36.dp)
+            .size(40.dp)
             .clip(CircleShape)
             .background(
               when {
@@ -1351,7 +1350,7 @@ fun CameraScreen(
             imageVector = Icons.Default.ArrowDropDown,
             contentDescription = "More tools",
             tint = if (moreOpen) Color(0xFF1A1000) else if (hasMoreActive) DeshantarAmberBright else Color.White,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(24.dp).graphicsLayer { rotationZ = uiRot + if (moreOpen) 180f else 0f },
           )
         }
       }
