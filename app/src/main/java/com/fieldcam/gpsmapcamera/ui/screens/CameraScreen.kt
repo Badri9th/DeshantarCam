@@ -147,6 +147,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -405,7 +406,11 @@ fun CameraScreen(
   var showProfileDialog by remember { mutableStateOf(false) }
   var countdown by remember { mutableIntStateOf(0) }
   var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
+  var focusLocked by remember { mutableStateOf(false) }
+  var focusLongPressJob by remember { mutableStateOf<Job?>(null) }
   var focusTorchJob by remember { mutableStateOf<Job?>(null) }
+  val focusScale = remember { androidx.compose.animation.core.Animatable(1.45f) }
+  val focusAlpha = remember { androidx.compose.animation.core.Animatable(0f) }
   var zoomPillVisible by remember { mutableStateOf(false) }
   LaunchedEffect(zoomRatio) {
     if (zoomRatio > 1.02f || zoomRatio < 0.98f) {
@@ -417,11 +422,19 @@ fun CameraScreen(
   }
   LaunchedEffect(isFrontCamera) {
     zoomRatio = 1f
+    focusLocked = false
+    focusTapOffset = null
   }
-  LaunchedEffect(focusTapOffset) {
+  LaunchedEffect(focusTapOffset, focusLocked) {
     if (focusTapOffset != null) {
-      delay(1100L)
-      focusTapOffset = null
+      focusScale.snapTo(if (focusLocked) 1.18f else 1.48f)
+      focusAlpha.snapTo(1f)
+      focusScale.animateTo(1f, tween(210))
+      if (!focusLocked) {
+        delay(1250L)
+        focusAlpha.animateTo(0f, tween(280))
+        if (!focusLocked) focusTapOffset = null
+      }
     }
   }
   var activeRecording by remember { mutableStateOf<Recording?>(null) }
@@ -1036,12 +1049,14 @@ fun CameraScreen(
         AndroidView(
           factory = { ctx ->
             var didPinchInGesture = false
+            var didLockInGesture = false
             var downX = 0f
             var downY = 0f
             val scaleDetector = ScaleGestureDetector(
               ctx,
               object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 override fun onScale(detector: ScaleGestureDetector): Boolean {
+                  focusLongPressJob?.cancel()
                   val cam = latestCam ?: return true
                   val zs = cam.cameraInfo.zoomState.value
                   val minZ = zs?.minZoomRatio ?: 1f
@@ -1060,23 +1075,60 @@ fun CameraScreen(
                 when (event.actionMasked) {
                   MotionEvent.ACTION_DOWN -> {
                     didPinchInGesture = false
+                    didLockInGesture = false
                     downX = event.x
                     downY = event.y
+                    val holdX = event.x
+                    val holdY = event.y
+                    focusLongPressJob?.cancel()
+                    focusLongPressJob = scope.launch {
+                      delay(500L)
+                      if (!didPinchInGesture && !latestIsVideo) {
+                        didLockInGesture = true
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        focusTapOffset = Offset(holdX, holdY)
+                        focusLocked = true
+                        val cam = latestCam
+                        if (cam != null) {
+                          val point = meteringPointFactory.createPoint(holdX, holdY)
+                          val lockAction = FocusMeteringAction.Builder(
+                            point,
+                            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+                          ).disableAutoCancel().build()
+                          cam.cameraControl.startFocusAndMetering(lockAction)
+                        }
+                      }
+                    }
+                  }
+                  MotionEvent.ACTION_MOVE -> {
+                    if (hypot(event.x - downX, event.y - downY) > 28f) {
+                      focusLongPressJob?.cancel()
+                    }
                   }
                   MotionEvent.ACTION_POINTER_DOWN -> {
+                    focusLongPressJob?.cancel()
                     didPinchInGesture = true
                   }
+                  MotionEvent.ACTION_CANCEL -> {
+                    focusLongPressJob?.cancel()
+                  }
                   MotionEvent.ACTION_UP -> {
+                    focusLongPressJob?.cancel()
                     val dragDist = hypot(event.x - downX, event.y - downY)
-                    if (!didPinchInGesture && dragDist < 28f) {
+                    if (!didPinchInGesture && !didLockInGesture && dragDist < 28f) {
                       if (latestTouchAction == TouchAction.CAPTURE && !latestIsVideo) {
                         latestTriggerCapture()
                       } else {
                         val tapX = event.x
                         val tapY = event.y
+                        val wasLocked = focusLocked
+                        focusLocked = false
                         focusTapOffset = Offset(tapX, tapY)
                         val cam = latestCam
                         if (cam != null) {
+                          if (wasLocked) {
+                            cam.cameraControl.cancelFocusAndMetering()
+                          }
                           val point = meteringPointFactory.createPoint(tapX, tapY)
                           val flags = if (latestIsEvLocked) {
                             FocusMeteringAction.FLAG_AF
@@ -1103,20 +1155,72 @@ fun CameraScreen(
           modifier = Modifier.fillMaxSize(),
         )
 
-        // Tap-to-Focus Reticle Ring
+        // Animated Corner-Bracket Focus Reticle (turns bright gold & persists when AE/AF LOCKED)
         focusTapOffset?.let { pt ->
-          val ringColor = if (flashMode == ImageCapture.FLASH_MODE_ON) Color(0xFFFACC15) else Color.White
+          val reticleColor = if (focusLocked) DeshantarAmberBright else DeshantarAmber
+          val a = focusAlpha.value.coerceIn(0f, 1f)
+          val s = focusScale.value
           Canvas(modifier = Modifier.fillMaxSize()) {
+            val half = 34.dp.toPx() * s
+            val arm = 12.dp.toPx() * s
+            val strokeW = (if (focusLocked) 2.8.dp else 2.2.dp).toPx()
+            val col = reticleColor.copy(alpha = a)
+            val l = pt.x - half
+            val r = pt.x + half
+            val t = pt.y - half
+            val b = pt.y + half
+
+            // Top-left bracket
+            drawLine(col, Offset(l, t), Offset(l + arm, t), strokeW, StrokeCap.Round)
+            drawLine(col, Offset(l, t), Offset(l, t + arm), strokeW, StrokeCap.Round)
+            // Top-right bracket
+            drawLine(col, Offset(r, t), Offset(r - arm, t), strokeW, StrokeCap.Round)
+            drawLine(col, Offset(r, t), Offset(r, t + arm), strokeW, StrokeCap.Round)
+            // Bottom-left bracket
+            drawLine(col, Offset(l, b), Offset(l + arm, b), strokeW, StrokeCap.Round)
+            drawLine(col, Offset(l, b), Offset(l, b - arm), strokeW, StrokeCap.Round)
+            // Bottom-right bracket
+            drawLine(col, Offset(r, b), Offset(r - arm, b), strokeW, StrokeCap.Round)
+            drawLine(col, Offset(r, b), Offset(r, b - arm), strokeW, StrokeCap.Round)
+
+            // Crisp center dot
             drawCircle(
-              color = ringColor.copy(alpha = 0.92f),
-              radius = 34f,
+              color = col.copy(alpha = a * 0.85f),
+              radius = (if (focusLocked) 4.dp else 2.8.dp).toPx(),
               center = pt,
-              style = androidx.compose.ui.graphics.drawscope.Stroke(3f),
             )
-            drawCircle(
-              color = ringColor.copy(alpha = 0.65f),
-              radius = 7f,
-              center = pt,
+          }
+        }
+
+        // Golden AE/AF LOCK Badge Pill (tap to unlock)
+        if (focusLocked) {
+          Row(
+            modifier = Modifier
+              .align(Alignment.TopCenter)
+              .padding(top = 12.dp)
+              .clip(RoundedCornerShape(16.dp))
+              .background(DeshantarAmber)
+              .clickable {
+                focusLocked = false
+                focusTapOffset = null
+                cameraRef?.cameraControl?.cancelFocusAndMetering()
+              }
+              .padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Lock,
+              contentDescription = "AE/AF Locked",
+              tint = Color(0xFF1A1000),
+              modifier = Modifier.size(14.dp),
+            )
+            Text(
+              text = "AE/AF LOCK",
+              color = Color(0xFF1A1000),
+              fontSize = 11.sp,
+              fontWeight = FontWeight.Bold,
+              letterSpacing = 0.6.sp,
             )
           }
         }

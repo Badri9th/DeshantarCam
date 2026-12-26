@@ -379,7 +379,7 @@ data class AppSettings(
   val saveOriginalPhoto: Boolean = false,
   val askNoteAfterCapture: Boolean = false,
   val quickShareAfterCapture: Boolean = false,
-  val showCameraLevel: Boolean = true,
+  val showCameraLevel: Boolean = false,
   val qrScanEnabled: Boolean = false,
   val videoWithVoice: Boolean = true,
   val autoCheckUpdates: Boolean = true,
