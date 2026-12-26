@@ -584,13 +584,18 @@ fun CameraScreen(
   }
 
   DisposableEffect(Unit) {
-    onDispose { analysisExecutor.shutdown() }
+    onDispose {
+      cameraRef?.cameraControl?.enableTorch(false)
+      analysisExecutor.shutdown()
+    }
   }
 
   fun captureNow() {
     val ic = imageCapture ?: return
     focusTorchJob?.cancel()
-    cameraRef?.cameraControl?.enableTorch(false)
+    if (flashMode != ImageCapture.FLASH_MODE_ON) {
+      cameraRef?.cameraControl?.enableTorch(false)
+    }
     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     scope.launch {
       showShutterFlash = true
@@ -722,8 +727,13 @@ fun CameraScreen(
 
   val videoBindRotation = if (isVideoMode) bindSurfaceRotation else Surface.ROTATION_0
 
-  LaunchedEffect(flashMode, imageCapture) {
+  LaunchedEffect(flashMode, imageCapture, cameraRef, isFrontCamera) {
     imageCapture?.flashMode = flashMode
+    val cam = cameraRef
+    if (cam != null) {
+      val torchOn = flashMode == ImageCapture.FLASH_MODE_ON && !isFrontCamera && cam.cameraInfo.hasFlashUnit()
+      cam.cameraControl.enableTorch(torchOn)
+    }
   }
 
   LaunchedEffect(
@@ -1064,31 +1074,9 @@ fun CameraScreen(
                           val action = FocusMeteringAction.Builder(point, flags)
                             .setAutoCancelDuration(3, TimeUnit.SECONDS)
                             .build()
-                          val useFocusTorch = latestFlash == ImageCapture.FLASH_MODE_ON && cam.cameraInfo.hasFlashUnit()
                           focusTorchJob?.cancel()
                           focusTorchJob = scope.launch {
-                            try {
-                              if (useFocusTorch) {
-                                cam.cameraControl.enableTorch(true)
-                                delay(120L)
-                              }
-                              val future = cam.cameraControl.startFocusAndMetering(action)
-                              if (useFocusTorch) {
-                                withTimeoutOrNull(950L) {
-                                  suspendCancellableCoroutine<Unit> { cont ->
-                                    future.addListener(
-                                      { if (cont.isActive) cont.resume(Unit) },
-                                      ContextCompat.getMainExecutor(ctx),
-                                    )
-                                  }
-                                }
-                                delay(160L)
-                              }
-                            } finally {
-                              if (useFocusTorch) {
-                                cam.cameraControl.enableTorch(false)
-                              }
-                            }
+                            cam.cameraControl.startFocusAndMetering(action)
                           }
                         }
                       }
@@ -1252,7 +1240,7 @@ fun CameraScreen(
               else -> Icons.Default.FlashAuto
             },
             contentDescription = flashLabel,
-            tint = Color.White,
+            tint = if (flashMode == ImageCapture.FLASH_MODE_ON) DeshantarAmber else Color.White,
           )
         }
 
