@@ -515,12 +515,88 @@ fun AddGpsStampScreen(
     Column(
       modifier = Modifier
         .fillMaxSize()
-        .padding(padding)
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = 14.dp, vertical = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+        .padding(padding),
     ) {
-      // Card 1: Media Selector & Live Preview (Photos & Videos)
+      // Pinned Live Stamped Preview at the top when media is selected
+      if (pickedUris.isNotEmpty()) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.Black)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 160.dp, max = 240.dp)
+              .clip(RoundedCornerShape(14.dp))
+              .background(Color.Black),
+            contentAlignment = Alignment.Center,
+          ) {
+            if (previewBitmap != null) {
+              Image(
+                bitmap = previewBitmap!!.asImageBitmap(),
+                contentDescription = "Stamped Preview",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxWidth(),
+              )
+            } else {
+              CircularProgressIndicator(color = Color.White)
+            }
+
+            val badgeText = if (currentIsVideo) {
+              val dur = VideoStampProcessor.formatDuration(videoMeta?.durationMs ?: 0L)
+              val dim = videoMeta?.let { "${it.width}×${it.height}" } ?: "Video"
+              "VIDEO • $dur • $dim"
+            } else {
+              photoMeta?.let { "PHOTO • ${it.width}×${it.height}" } ?: "PHOTO"
+            }
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = Color.Black.copy(alpha = 0.70f),
+              modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                if (currentIsVideo) {
+                  Icon(Icons.Default.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                }
+                Text(badgeText, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+              }
+            }
+
+            if (pickedUris.size > 1) {
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+              ) {
+                Text(
+                  text = "${selectedPreviewIndex + 1} / ${pickedUris.size}",
+                  color = MaterialTheme.colorScheme.onPrimary,
+                  fontSize = 10.sp,
+                  fontWeight = FontWeight.Bold,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+              }
+            }
+          }
+        }
+      }
+
+      Column(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+      // Card 1: Media Selector & Thumbnail Strip (Photos & Videos)
       Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -564,68 +640,6 @@ fun AddGpsStampScreen(
               }
             }
           } else {
-            // Live Stamped Preview
-            Box(
-              modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 180.dp, max = 300.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color.Black),
-              contentAlignment = Alignment.Center,
-            ) {
-              if (previewBitmap != null) {
-                Image(
-                  bitmap = previewBitmap!!.asImageBitmap(),
-                  contentDescription = "Stamped Preview",
-                  contentScale = ContentScale.Fit,
-                  modifier = Modifier.fillMaxWidth(),
-                )
-              } else {
-                CircularProgressIndicator(color = Color.White)
-              }
-
-              // Corner Media Spec Badge
-              val badgeText = if (currentIsVideo) {
-                val dur = VideoStampProcessor.formatDuration(videoMeta?.durationMs ?: 0L)
-                val dim = videoMeta?.let { "${it.width}×${it.height}" } ?: "Video"
-                "VIDEO • $dur • $dim"
-              } else {
-                photoMeta?.let { "PHOTO • ${it.width}×${it.height}" } ?: "PHOTO"
-              }
-              Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = Color.Black.copy(alpha = 0.68f),
-                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                  if (currentIsVideo) {
-                    Icon(Icons.Default.Videocam, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(14.dp))
-                  }
-                  Text(badgeText, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                }
-              }
-
-              if (pickedUris.size > 1) {
-                Surface(
-                  shape = RoundedCornerShape(10.dp),
-                  color = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
-                ) {
-                  Text(
-                    text = "${selectedPreviewIndex + 1} / ${pickedUris.size}",
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                  )
-                }
-              }
-            }
-
             // Multi-Media Thumbnail Strip
             LazyRow(
               horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -688,26 +702,38 @@ fun AddGpsStampScreen(
 
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
           ) {
             Button(
               onClick = {
                 multiMediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
               },
-              modifier = Modifier.weight(1f),
+              modifier = Modifier.weight(1f).height(46.dp),
             ) {
-              Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(17.dp))
+              Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
-              Text(if (pickedUris.isEmpty()) "Pick Photos & Videos" else "Change Selection", fontSize = 12.sp)
+              Text(
+                if (pickedUris.isEmpty()) "Photos & Videos" else "Change Selection",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+              )
             }
             OutlinedButton(
               onClick = {
                 multiMediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
               },
+              modifier = Modifier.weight(1f).height(46.dp),
             ) {
-              Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(17.dp))
-              Spacer(Modifier.width(4.dp))
-              Text("Videos", fontSize = 12.sp)
+              Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(
+                "Videos",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+              )
             }
           }
         }
@@ -1070,6 +1096,7 @@ fun AddGpsStampScreen(
       }
 
       Spacer(Modifier.height(12.dp))
+      }
     }
   }
 }
