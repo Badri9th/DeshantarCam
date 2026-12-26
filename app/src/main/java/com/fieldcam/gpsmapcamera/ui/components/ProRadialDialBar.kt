@@ -50,15 +50,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -76,7 +72,6 @@ import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -105,21 +100,20 @@ data class ProWbOption(
   val showLabel: Boolean = true,
 )
 
-// Fine-grained WB steps mapped smoothly across Camera2 AWB modes
 val ProWbOptions: List<ProWbOption> = listOf(
   ProWbOption("A", "Auto", CaptureRequest.CONTROL_AWB_MODE_AUTO, showLabel = true),
-  ProWbOption("2500", "Warm", CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, showLabel = false),
-  ProWbOption("2800", "Tungsten", CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, showLabel = true),
-  ProWbOption("3200", "Warm", CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, showLabel = false),
-  ProWbOption("3600", "Warm Fluor", CaptureRequest.CONTROL_AWB_MODE_WARM_FLUORESCENT, showLabel = false),
-  ProWbOption("4000", "Fluor", CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT, showLabel = true),
-  ProWbOption("4500", "Neutral", CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT, showLabel = false),
-  ProWbOption("5000", "Daylight", CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, showLabel = false),
-  ProWbOption("5500", "Daylight", CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, showLabel = true),
-  ProWbOption("6000", "Daylight", CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, showLabel = false),
-  ProWbOption("6500", "Cloudy", CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, showLabel = true),
-  ProWbOption("7000", "Cloudy", CaptureRequest.CONTROL_AWB_MODE_SHADE, showLabel = false),
-  ProWbOption("7500", "Shade", CaptureRequest.CONTROL_AWB_MODE_SHADE, showLabel = true),
+  ProWbOption("2500K", "Warm", CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, showLabel = false),
+  ProWbOption("2800K", "Tungsten", CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, showLabel = true),
+  ProWbOption("3200K", "Warm", CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT, showLabel = false),
+  ProWbOption("3600K", "Warm Fluor", CaptureRequest.CONTROL_AWB_MODE_WARM_FLUORESCENT, showLabel = false),
+  ProWbOption("4000K", "Fluor", CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT, showLabel = true),
+  ProWbOption("4500K", "Neutral", CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT, showLabel = false),
+  ProWbOption("5000K", "Daylight", CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, showLabel = false),
+  ProWbOption("5500K", "Daylight", CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, showLabel = true),
+  ProWbOption("6000K", "Daylight", CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, showLabel = false),
+  ProWbOption("6500K", "Cloudy", CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, showLabel = true),
+  ProWbOption("7000K", "Cloudy", CaptureRequest.CONTROL_AWB_MODE_SHADE, showLabel = false),
+  ProWbOption("7500K", "Shade", CaptureRequest.CONTROL_AWB_MODE_SHADE, showLabel = true),
 )
 
 data class ProCameraState(
@@ -156,6 +150,7 @@ fun formatFocusDistance(diopters: Float?): String {
 }
 
 private data class DialSpec(
+  val title: String,
   val labels: List<String>,
   val showLabel: List<Boolean>,
   val currentIndex: Int,
@@ -163,17 +158,17 @@ private data class DialSpec(
 )
 
 /**
- * Photon Camera–style smooth rotating semi-circle Pro wheel:
- * - 1 control selected -> compact INNER wheel right above the 5 Pro icons
- * - 2 controls selected -> 1st control stays on INNER wheel, 2nd control opens on OUTER (upper) wheel
- * - True 1:1 continuous finger-tracking rotation + velocity fling momentum decay + haptic ticks
- * - Real fine 1/3-stop steps so EVERY minor tick mark glides smoothly with zero jumping
+ * Unified Zoom-Wheel–style Pro Toolbar:
+ * - Uses the exact same sleek compact arc dome, bright amber readout pill, crisp tick marks,
+ *   1:1 continuous finger-tracking drag, and velocity fling decay as HalfCircleZoomDial!
+ * - 1 control selected -> single sleek arc wheel above the 5 Pro icons
+ * - 2 controls selected -> stacked sleek dual arc wheels (1st inner/bottom, 2nd outer/top)
  */
 @Composable
 fun ProRadialDialToolbar(
   expanded: Boolean,
   onToggleExpanded: () -> Unit,
-  activeControls: List<ProControlType>, // max 2: [0] = INNER wheel, [1] = OUTER wheel
+  activeControls: List<ProControlType>, // [0] = primary/bottom wheel, [1] = optional 2nd/top wheel
   onToggleControl: (ProControlType) -> Unit,
   proState: ProCameraState,
   maxFocusDiopters: Float,
@@ -185,16 +180,12 @@ fun ProRadialDialToolbar(
   modifier: Modifier = Modifier,
 ) {
   val haptic = LocalHapticFeedback.current
-  val density = LocalDensity.current
-  val scope = rememberCoroutineScope()
-
   val arrowRotation by animateFloatAsState(
     targetValue = if (expanded) 180f else 0f,
     animationSpec = tween(220),
     label = "proArrowRot",
   )
 
-  // Smooth fine-grained focus steps (48 micro-steps from ∞ to macro)
   val focusSteps = remember(maxFocusDiopters) {
     val maxD = maxFocusDiopters.coerceAtLeast(1f)
     buildList<Float?> {
@@ -202,7 +193,6 @@ fun ProRadialDialToolbar(
       for (i in 0..32) add((maxD * i) / 32f)
     }
   }
-  // Fine 1/3-stop shutter speeds
   val shutterSteps = remember(shutterRangeNs) {
     val candidates = listOf(
       250_000L, 312_500L, 400_000L, 500_000L, 625_000L, 800_000L,
@@ -214,7 +204,6 @@ fun ProRadialDialToolbar(
     ).filter { it in shutterRangeNs }
     listOf<Long?>(null) + candidates.ifEmpty { listOf(8_000_000L, 16_666_667L, 33_333_333L) }
   }
-  // Fine 1/3-stop ISO sensitivities
   val isoSteps = remember(isoRange) {
     val candidates = listOf(
       50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640,
@@ -230,6 +219,7 @@ fun ProRadialDialToolbar(
     ProControlType.FOCUS -> {
       val idx = focusSteps.indexOfFirst { it == proState.focusDistance }.coerceAtLeast(0)
       DialSpec(
+        title = "MF",
         labels = focusSteps.map(::formatFocusDistance),
         showLabel = focusSteps.indices.map { i -> i == 0 || i == 1 || i % 4 == 0 || i == focusSteps.lastIndex },
         currentIndex = idx,
@@ -237,11 +227,11 @@ fun ProRadialDialToolbar(
       )
     }
     ProControlType.SHUTTER -> {
-      val majors = setOf(0, 1, 4, 7, 10, 13, 16, 19, 22, 25, 27, 29, 30, 31)
       val idx = shutterSteps.indexOfFirst { it == proState.shutterTimeNs }.coerceAtLeast(0)
       DialSpec(
+        title = "S",
         labels = shutterSteps.map(::formatShutterSpeed),
-        showLabel = shutterSteps.indices.map { i -> i in majors || i % 3 == 1 || i == shutterSteps.lastIndex },
+        showLabel = shutterSteps.indices.map { i -> i == 0 || i == 1 || i % 4 == 0 || i == shutterSteps.lastIndex },
         currentIndex = idx,
         onSelect = { i -> onUpdateState(proState.copy(shutterTimeNs = shutterSteps[i.coerceIn(0, shutterSteps.lastIndex)])) },
       )
@@ -249,6 +239,7 @@ fun ProRadialDialToolbar(
     ProControlType.ISO -> {
       val idx = isoSteps.indexOfFirst { it == proState.iso }.coerceAtLeast(0)
       DialSpec(
+        title = "ISO",
         labels = isoSteps.map { it?.toString() ?: "A" },
         showLabel = isoSteps.map { v -> v == null || v in setOf(50, 100, 200, 400, 800, 1600, 3200, 6400) },
         currentIndex = idx,
@@ -258,6 +249,7 @@ fun ProRadialDialToolbar(
     ProControlType.EXPOSURE -> {
       val idx = evSteps.indexOfFirst { it == proState.evIndex }.coerceAtLeast(evSteps.indexOf(0).coerceAtLeast(0))
       DialSpec(
+        title = "EV",
         labels = evSteps.map { e ->
           val v = e * evStepSize
           if (e == 0) "A" else if (abs(v - v.roundToInt()) > 0.05f) String.format(Locale.US, "%+.1f", v)
@@ -274,6 +266,7 @@ fun ProRadialDialToolbar(
     ProControlType.WHITE_BALANCE -> {
       val idx = proState.wbIndex.coerceIn(0, ProWbOptions.lastIndex)
       DialSpec(
+        title = "WB",
         labels = ProWbOptions.map { it.label },
         showLabel = ProWbOptions.map { it.showLabel },
         currentIndex = idx,
@@ -282,295 +275,129 @@ fun ProRadialDialToolbar(
     }
   }
 
-  // IMPORTANT: Inner wheel = 1st selected (ALWAYS used when only 1 option is active!)
-  //            Outer wheel = 2nd selected (ONLY shown when 2 options are active!)
-  val innerCtrl = activeControls.firstOrNull()
-  val outerCtrl = if (activeControls.size >= 2) activeControls[1] else null
-
-  val innerSpec = innerCtrl?.let(::buildSpec)
-  val outerSpec = outerCtrl?.let(::buildSpec)
-
-  // Continuous 1:1 float scroll positions with smooth fling decay
-  val innerScroll = remember { Animatable(0f) }
-  val outerScroll = remember { Animatable(0f) }
-
-  var lastInnerTick by remember { mutableIntStateOf(-1) }
-  var lastOuterTick by remember { mutableIntStateOf(-1) }
-
-  // Sync wheel position smoothly whenever user switches which control occupies each ring
-  LaunchedEffect(innerCtrl) {
-    val target = (innerSpec?.currentIndex ?: 0).toFloat()
-    innerScroll.snapTo(target)
-    lastInnerTick = target.roundToInt()
-  }
-  LaunchedEffect(outerCtrl) {
-    val target = (outerSpec?.currentIndex ?: 0).toFloat()
-    outerScroll.snapTo(target)
-    lastOuterTick = target.roundToInt()
-  }
-
-  val targetDomeHeight by animateDpAsState(
-    targetValue = when {
-      outerCtrl != null -> 208.dp
-      innerCtrl != null -> 148.dp
-      else -> 76.dp
-    },
-    animationSpec = tween(220),
-    label = "domeHeight",
-  )
+  val firstCtrl = activeControls.firstOrNull()
+  val secondCtrl = if (activeControls.size >= 2) activeControls[1] else null
 
   Column(
     modifier = modifier.fillMaxWidth(),
     horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
+    // 2nd control wheel (upper) — ONLY shown when 2 controls are active!
+    AnimatedVisibility(
+      visible = expanded && secondCtrl != null,
+      enter = fadeIn(tween(150)) + expandVertically(tween(200), expandFrom = Alignment.Bottom),
+      exit = fadeOut(tween(120)) + shrinkVertically(tween(160), shrinkTowards = Alignment.Bottom),
+    ) {
+      secondCtrl?.let { ctrl ->
+        val spec = buildSpec(ctrl)
+        ArcTickWheel(
+          key = ctrl,
+          title = spec.title,
+          labels = spec.labels,
+          showLabel = spec.showLabel,
+          currentIndex = spec.currentIndex,
+          isPrimaryAccent = true,
+          onSelect = spec.onSelect,
+          onResetAuto = { spec.onSelect(0) },
+        )
+      }
+    }
+
+    // 1st control wheel (inner/lower) — shown whenever 1 or 2 controls are active!
+    AnimatedVisibility(
+      visible = expanded && firstCtrl != null,
+      enter = fadeIn(tween(150)) + expandVertically(tween(200), expandFrom = Alignment.Bottom),
+      exit = fadeOut(tween(120)) + shrinkVertically(tween(160), shrinkTowards = Alignment.Bottom),
+    ) {
+      firstCtrl?.let { ctrl ->
+        val spec = buildSpec(ctrl)
+        ArcTickWheel(
+          key = ctrl,
+          title = spec.title,
+          labels = spec.labels,
+          showLabel = spec.showLabel,
+          currentIndex = spec.currentIndex,
+          isPrimaryAccent = secondCtrl == null,
+          onSelect = spec.onSelect,
+          onResetAuto = { spec.onSelect(0) },
+        )
+      }
+    }
+
+    // Sleek 5-icon Pro selector pill bar
     AnimatedVisibility(
       visible = expanded,
-      enter = fadeIn(tween(180)) + expandVertically(tween(220), expandFrom = Alignment.Bottom),
-      exit = fadeOut(tween(140)) + shrinkVertically(tween(180), shrinkTowards = Alignment.Bottom),
+      enter = fadeIn(tween(160)) + expandVertically(tween(180), expandFrom = Alignment.Bottom),
+      exit = fadeOut(tween(120)) + shrinkVertically(tween(150), shrinkTowards = Alignment.Bottom),
     ) {
-      Box(
+      Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 8.dp)
-          .height(targetDomeHeight),
+          .padding(horizontal = 16.dp)
+          .clip(RoundedCornerShape(24.dp))
+          .background(ProPanelBg)
+          .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        // Dark translucent dome + 1:1 continuous rotating rulers with velocity fling
-        Canvas(
-          modifier = Modifier
-            .fillMaxSize()
-            .then(
-              if (innerSpec != null) {
-                Modifier.pointerInput(innerCtrl, outerCtrl, innerSpec.labels.size, outerSpec?.labels?.size) {
-                  val cx = size.width / 2f
-                  val cy = size.height.toFloat() - with(density) { 38.dp.toPx() }
-                  val splitRadius = with(density) { 126.dp.toPx() }
-                  val pxPerStep = with(density) { 18.dp.toPx() }
+        ProControlType.entries.forEach { ctrl ->
+          val isFirst = ctrl == firstCtrl
+          val isSecond = ctrl == secondCtrl
+          val isPrimary = isSecond || (isFirst && secondCtrl == null)
+          val isSecondary = isFirst && secondCtrl != null
 
-                  awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val distFromCenter = hypot(down.position.x - cx, down.position.y - cy)
-                    val touchOuter = outerSpec != null && distFromCenter >= splitRadius
-                    val targetAnim = if (touchOuter) outerScroll else innerScroll
-                    val targetSpec = if (touchOuter) outerSpec else innerSpec
-                    if (targetSpec == null) return@awaitEachGesture
-
-                    val maxIdx = targetSpec.labels.lastIndex.toFloat()
-                    val vt = VelocityTracker()
-                    vt.addPosition(down.uptimeMillis, down.position)
-
-                    scope.launch { targetAnim.stop() }
-
-                    horizontalDrag(down.id) { change ->
-                      val dx = change.positionChange().x
-                      change.consume()
-                      vt.addPosition(change.uptimeMillis, change.position)
-                      val nextVal = (targetAnim.value - dx / pxPerStep).coerceIn(0f, maxIdx)
-                      scope.launch { targetAnim.snapTo(nextVal) }
-
-                      val bucket = nextVal.roundToInt()
-                      if (touchOuter) {
-                        if (bucket != lastOuterTick) {
-                          lastOuterTick = bucket
-                          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                          targetSpec.onSelect(bucket)
-                        }
-                      } else {
-                        if (bucket != lastInnerTick) {
-                          lastInnerTick = bucket
-                          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                          targetSpec.onSelect(bucket)
-                        }
-                      }
-                    }
-
-                    // Smooth fling momentum decay + soft settle onto nearest notch
-                    val vx = vt.calculateVelocity().x
-                    val velSteps = -vx / pxPerStep
-                    scope.launch {
-                      if (abs(velSteps) > 1.2f) {
-                        targetAnim.animateDecay(
-                          initialVelocity = velSteps,
-                          animationSpec = exponentialDecay(frictionMultiplier = 2.6f),
-                        ) {
-                          val clamped = value.coerceIn(0f, maxIdx)
-                          if (value != clamped) {
-                            scope.launch { targetAnim.snapTo(clamped) }
-                          }
-                          val bucket = clamped.roundToInt()
-                          if (touchOuter) {
-                            if (bucket != lastOuterTick) {
-                              lastOuterTick = bucket
-                              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                              targetSpec.onSelect(bucket)
-                            }
-                          } else {
-                            if (bucket != lastInnerTick) {
-                              lastInnerTick = bucket
-                              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                              targetSpec.onSelect(bucket)
-                            }
-                          }
-                        }
-                      }
-                      val snapped = targetAnim.value.coerceIn(0f, maxIdx).roundToInt().toFloat()
-                      targetAnim.animateTo(snapped, tween(140))
-                      targetSpec.onSelect(snapped.toInt())
-                    }
-                  }
-                }
-              } else Modifier
-            ),
-        ) {
-          val w = size.width
-          val h = size.height
-          val cx = w / 2f
-          val cy = h - 38.dp.toPx()
-          val domeRadius = when {
-            outerSpec != null -> (w * 0.50f).coerceAtLeast(166.dp.toPx())
-            innerSpec != null -> (w * 0.42f).coerceAtLeast(124.dp.toPx())
-            else -> 0f
-          }
-
-          if (innerSpec != null) {
-            val domePath = Path().apply {
-              addOval(
-                Rect(
-                  left = cx - domeRadius,
-                  top = cy - domeRadius,
-                  right = cx + domeRadius,
-                  bottom = cy + domeRadius,
-                )
-              )
-            }
-            drawPath(
-              path = domePath,
-              brush = Brush.verticalGradient(
-                colors = listOf(Color(0xEE141E29), Color(0xF60B1118)),
-                startY = (cy - domeRadius).coerceAtLeast(0f),
-                endY = h,
-              ),
-            )
-            drawArc(
-              color = ProPanelEdge,
-              startAngle = 180f,
-              sweepAngle = 180f,
-              useCenter = false,
-              topLeft = Offset(cx - domeRadius, cy - domeRadius),
-              size = Size(domeRadius * 2f, domeRadius * 2f),
-              style = Stroke(width = 1.dp.toPx()),
-            )
-          } else {
-            drawRoundRect(
-              color = ProPanelBg,
-              topLeft = Offset(4.dp.toPx(), 6.dp.toPx()),
-              size = Size(w - 8.dp.toPx(), h - 10.dp.toPx()),
-              cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
-            )
-          }
-
-          // INNER WHEEL (always used for single selection; 1st control when 2 selected)
-          if (innerSpec != null) {
-            val innerR = if (outerSpec != null) domeRadius - 82.dp.toPx() else domeRadius - 26.dp.toPx()
-            val isPrimary = outerSpec == null
-            drawSmoothRulerRing(
-              cx = cx,
-              cy = cy,
-              radius = innerR,
-              labels = innerSpec.labels,
-              showLabel = innerSpec.showLabel,
-              scrollPos = innerScroll.value,
-              selectedIndex = innerScroll.value.roundToInt(),
-              stepDeg = if (innerSpec.labels.size > 20) 7.5f else if (innerSpec.labels.size > 14) 9.5f else 13f,
-              accentColor = if (isPrimary) DeshantarAmberBright else DeshantarAmber,
-              isPrimary = isPrimary,
-            )
-          }
-
-          // OUTER (UPPER) WHEEL (ONLY shown when 2 controls are selected!)
-          if (outerSpec != null) {
-            val outerR = domeRadius - 24.dp.toPx()
-            drawSmoothRulerRing(
-              cx = cx,
-              cy = cy,
-              radius = outerR,
-              labels = outerSpec.labels,
-              showLabel = outerSpec.showLabel,
-              scrollPos = outerScroll.value,
-              selectedIndex = outerScroll.value.roundToInt(),
-              stepDeg = if (outerSpec.labels.size > 20) 6.5f else if (outerSpec.labels.size > 14) 8.5f else 11.5f,
-              accentColor = DeshantarAmberBright,
-              isPrimary = true,
-            )
-          }
-        }
-
-        // Bottom 5 Pro Control Icons inside the dome
-        Row(
-          modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 8.dp),
-          horizontalArrangement = Arrangement.SpaceEvenly,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          ProControlType.entries.forEach { ctrl ->
-            val isOuter = ctrl == outerCtrl
-            val isInner = ctrl == innerCtrl
-            val isPrimary = isOuter || (isInner && outerCtrl == null)
-            val isSecondary = isInner && outerCtrl != null
-
-            val valueLabel = when (ctrl) {
-              ProControlType.FOCUS -> formatFocusDistance(proState.focusDistance)
-              ProControlType.SHUTTER -> formatShutterSpeed(proState.shutterTimeNs)
-              ProControlType.ISO -> proState.iso?.toString() ?: "A"
-              ProControlType.EXPOSURE -> {
-                if (proState.evIndex == 0) "A" else {
-                  val v = proState.evIndex * evStepSize
-                  if (abs(v - v.roundToInt()) > 0.05f) String.format(Locale.US, "%+.1f", v)
-                  else String.format(Locale.US, "%+.0f", v)
-                }
+          val valueLabel = when (ctrl) {
+            ProControlType.FOCUS -> formatFocusDistance(proState.focusDistance)
+            ProControlType.SHUTTER -> formatShutterSpeed(proState.shutterTimeNs)
+            ProControlType.ISO -> proState.iso?.toString() ?: "A"
+            ProControlType.EXPOSURE -> {
+              if (proState.evIndex == 0) "A" else {
+                val v = proState.evIndex * evStepSize
+                if (abs(v - v.roundToInt()) > 0.05f) String.format(Locale.US, "%+.1f", v)
+                else String.format(Locale.US, "%+.0f", v)
               }
-              ProControlType.WHITE_BALANCE -> ProWbOptions.getOrNull(proState.wbIndex)?.label ?: "A"
             }
+            ProControlType.WHITE_BALANCE -> ProWbOptions.getOrNull(proState.wbIndex)?.label ?: "A"
+          }
 
-            val pillColor = when {
-              isPrimary -> DeshantarAmber
-              isSecondary -> DeshantarAmberMuted
-              else -> Color.Transparent
-            }
-            val contentColor = when {
-              isPrimary -> Color(0xFF1A1000)
-              isSecondary -> DeshantarAmberBright
-              else -> Color.White
-            }
+          val pillColor = when {
+            isPrimary -> DeshantarAmber
+            isSecondary -> DeshantarAmberMuted
+            else -> Color.Transparent
+          }
+          val contentColor = when {
+            isPrimary -> Color(0xFF1A1000)
+            isSecondary -> DeshantarAmberBright
+            else -> Color.White
+          }
 
-            Column(
-              modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(22.dp))
-                .background(pillColor)
-                .clickable {
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  onToggleControl(ctrl)
-                }
-                .padding(vertical = 8.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-              Icon(
-                imageVector = ctrl.icon,
-                contentDescription = ctrl.fullLabel,
-                tint = contentColor,
-                modifier = Modifier.size(20.dp),
-              )
-              Text(
-                text = valueLabel,
-                color = if (isPrimary || isSecondary) contentColor else Color.White.copy(alpha = 0.78f),
-                fontSize = 10.sp,
-                fontWeight = if (isPrimary || isSecondary) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-              )
-            }
+          Column(
+            modifier = Modifier
+              .weight(1f)
+              .clip(RoundedCornerShape(18.dp))
+              .background(pillColor)
+              .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggleControl(ctrl)
+              }
+              .padding(vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+          ) {
+            Icon(
+              imageVector = ctrl.icon,
+              contentDescription = ctrl.fullLabel,
+              tint = contentColor,
+              modifier = Modifier.size(19.dp),
+            )
+            Text(
+              text = valueLabel,
+              color = if (isPrimary || isSecondary) contentColor else Color.White.copy(alpha = 0.78f),
+              fontSize = 9.5.sp,
+              fontWeight = if (isPrimary || isSecondary) FontWeight.Bold else FontWeight.Medium,
+              maxLines = 1,
+            )
           }
         }
       }
@@ -579,7 +406,7 @@ fun ProRadialDialToolbar(
     // Minimal centered up/down arrow pull handle
     Box(
       modifier = Modifier
-        .padding(vertical = 2.dp)
+        .padding(vertical = 1.dp)
         .clip(RoundedCornerShape(14.dp))
         .background(
           if (expanded || proState.hasAnyManualOverride || proState.evIndex != 0)
@@ -612,6 +439,185 @@ fun ProRadialDialToolbar(
           )
         }
       }
+    }
+  }
+}
+
+/**
+ * The signature Zoom-Wheel–style curved arc dial reused cleanly for all Pro controls:
+ * - Sleek compact translucent arc dome
+ * - Floating amber readout pill cleanly ABOVE the fixed amber needle (tap pill to reset to Auto!)
+ * - True 1:1 continuous finger-tracking + smooth exponential fling momentum + haptic ticks
+ */
+@Composable
+private fun ArcTickWheel(
+  key: Any,
+  title: String,
+  labels: List<String>,
+  showLabel: List<Boolean>,
+  currentIndex: Int,
+  isPrimaryAccent: Boolean,
+  onSelect: (Int) -> Unit,
+  onResetAuto: () -> Unit,
+) {
+  val haptic = LocalHapticFeedback.current
+  val density = LocalDensity.current
+  val scope = rememberCoroutineScope()
+
+  val scrollAnim = remember(key) { Animatable(currentIndex.toFloat()) }
+  var lastBucket by remember(key) { mutableIntStateOf(currentIndex) }
+  val maxIdx = (labels.lastIndex).coerceAtLeast(1)
+
+  LaunchedEffect(currentIndex, key) {
+    if (!scrollAnim.isRunning && abs(scrollAnim.value - currentIndex) > 0.55f) {
+      scrollAnim.snapTo(currentIndex.toFloat())
+    }
+  }
+
+  val activeIdx = scrollAnim.value.roundToInt().coerceIn(0, labels.lastIndex)
+  val activeText = labels.getOrElse(activeIdx) { "A" }
+  val pillBg = if (isPrimaryAccent) DeshantarAmber else DeshantarAmberMuted
+  val pillFg = if (isPrimaryAccent) Color(0xFF1A1000) else DeshantarAmberBright
+
+  Box(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 20.dp)
+      .height(86.dp)
+      .pointerInput(key, labels.size) {
+        val pxPerStep = with(density) { 18.dp.toPx() }
+        awaitEachGesture {
+          val down = awaitFirstDown(requireUnconsumed = false)
+          val vt = VelocityTracker()
+          vt.addPosition(down.uptimeMillis, down.position)
+          scope.launch { scrollAnim.stop() }
+          horizontalDrag(down.id) { change ->
+            val dx = change.positionChange().x
+            change.consume()
+            vt.addPosition(change.uptimeMillis, change.position)
+            val next = (scrollAnim.value - dx / pxPerStep).coerceIn(0f, maxIdx.toFloat())
+            scope.launch { scrollAnim.snapTo(next) }
+            val b = next.roundToInt().coerceIn(0, labels.lastIndex)
+            if (b != lastBucket) {
+              lastBucket = b
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              onSelect(b)
+            }
+          }
+          val velSteps = -vt.calculateVelocity().x / pxPerStep
+          scope.launch {
+            if (abs(velSteps) > 1.2f) {
+              scrollAnim.animateDecay(velSteps, exponentialDecay(frictionMultiplier = 2.6f)) {
+                val clamped = value.coerceIn(0f, maxIdx.toFloat())
+                if (value != clamped) scope.launch { scrollAnim.snapTo(clamped) }
+                val b = clamped.roundToInt().coerceIn(0, labels.lastIndex)
+                if (b != lastBucket) {
+                  lastBucket = b
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  onSelect(b)
+                }
+              }
+            }
+            val snapped = scrollAnim.value.coerceIn(0f, maxIdx.toFloat()).roundToInt().toFloat()
+            scrollAnim.animateTo(snapped, tween(130))
+            onSelect(snapped.toInt())
+          }
+        }
+      },
+  ) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+      val w = size.width
+      val h = size.height
+      val r = (w * 0.56f).coerceAtLeast(160.dp.toPx())
+      val cx = w / 2f
+      val cy = h * 0.36f + r
+
+      // Sleek dark translucent arc dome (matches HalfCircleZoomDial!)
+      drawArc(
+        color = ProPanelBg,
+        startAngle = 210f,
+        sweepAngle = 120f,
+        useCenter = true,
+        topLeft = Offset(cx - r, cy - r),
+        size = Size(r * 2f, r * 2f),
+      )
+      drawArc(
+        color = ProPanelEdge,
+        startAngle = 210f,
+        sweepAngle = 120f,
+        useCenter = false,
+        topLeft = Offset(cx - r, cy - r),
+        size = Size(r * 2f, r * 2f),
+        style = Stroke(width = 1.dp.toPx()),
+      )
+
+      val stepDeg = if (labels.size > 20) 6.5f else if (labels.size > 14) 8.5f else 11.5f
+      val textPaint = android.graphics.Paint().apply {
+        isAntiAlias = true
+        textAlign = android.graphics.Paint.Align.CENTER
+        textSize = 9.5.sp.toPx()
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+      }
+
+      for (i in labels.indices) {
+        val deg = 270f + (i - scrollAnim.value) * stepDeg
+        if (deg < 222f || deg > 318f) continue
+        val rad = deg * PI / 180.0
+        val isMajor = showLabel.getOrElse(i) { true }
+        val isSelected = i == activeIdx
+        val edgeAlpha = (1f - (abs(deg - 270f) / 50f)).coerceIn(0.2f, 1f)
+        val tickInner = r - (if (isMajor) 13.dp.toPx() else 7.dp.toPx())
+
+        drawLine(
+          color = when {
+            isSelected -> if (isPrimaryAccent) DeshantarAmberBright else DeshantarAmber
+            isMajor -> Color.White.copy(alpha = 0.82f * edgeAlpha)
+            else -> Color.White.copy(alpha = 0.34f * edgeAlpha)
+          },
+          start = Offset(cx + (r - 2.dp.toPx()) * cos(rad).toFloat(), cy + (r - 2.dp.toPx()) * sin(rad).toFloat()),
+          end = Offset(cx + tickInner * cos(rad).toFloat(), cy + tickInner * sin(rad).toFloat()),
+          strokeWidth = if (isSelected) 2.2.dp.toPx() else if (isMajor) 1.8.dp.toPx() else 1.1.dp.toPx(),
+          cap = StrokeCap.Round,
+        )
+
+        if (isMajor) {
+          val tx = cx + (r - 25.dp.toPx()) * cos(rad).toFloat()
+          val ty = cy + (r - 25.dp.toPx()) * sin(rad).toFloat()
+          val baseColor = if (isSelected) DeshantarAmberBright else Color.White.copy(alpha = 0.72f)
+          textPaint.color = baseColor.copy(alpha = baseColor.alpha * edgeAlpha).toArgb()
+          drawContext.canvas.nativeCanvas.drawText(labels[i], tx, ty + 3.dp.toPx(), textPaint)
+        }
+      }
+
+      // Fixed amber center indicator line (sits cleanly BELOW the readout pill!)
+      drawLine(
+        color = if (isPrimaryAccent) DeshantarAmberBright else DeshantarAmber,
+        start = Offset(cx, cy - r + 2.dp.toPx()),
+        end = Offset(cx, cy - r + 16.dp.toPx()),
+        strokeWidth = 2.8.dp.toPx(),
+        cap = StrokeCap.Round,
+      )
+    }
+
+    // Floating live readout pill cleanly above the needle (tap to reset to AUTO!)
+    Box(
+      modifier = Modifier
+        .align(Alignment.TopCenter)
+        .padding(top = 3.dp)
+        .clip(RoundedCornerShape(10.dp))
+        .background(pillBg)
+        .clickable {
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          onResetAuto()
+        }
+        .padding(horizontal = 10.dp, vertical = 2.dp),
+    ) {
+      Text(
+        text = "$title  $activeText",
+        color = pillFg,
+        fontSize = 10.5.sp,
+        fontWeight = FontWeight.Bold,
+      )
     }
   }
 }
@@ -743,7 +749,6 @@ fun HalfCircleZoomDial(
           )
         }
 
-        // Fixed amber center indicator line (sits cleanly BELOW the readout pill)
         drawLine(
           color = DeshantarAmberBright,
           start = Offset(cx, cy - r + 2.dp.toPx()),
@@ -772,7 +777,6 @@ fun HalfCircleZoomDial(
         }
       }
 
-      // Live Zoom readout pill cleanly above the needle
       Box(
         modifier = Modifier
           .align(Alignment.TopCenter)
@@ -787,80 +791,6 @@ fun HalfCircleZoomDial(
           fontSize = 11.sp,
           fontWeight = FontWeight.Bold,
         )
-      }
-    }
-  }
-}
-
-private fun DrawScope.drawSmoothRulerRing(
-  cx: Float,
-  cy: Float,
-  radius: Float,
-  labels: List<String>,
-  showLabel: List<Boolean>,
-  scrollPos: Float,
-  selectedIndex: Int,
-  stepDeg: Float,
-  accentColor: Color,
-  isPrimary: Boolean,
-) {
-  val textPaint = android.graphics.Paint().apply {
-    isAntiAlias = true
-    textAlign = android.graphics.Paint.Align.CENTER
-    textSize = (if (isPrimary) 11.5.sp else 9.5.sp).toPx()
-    typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-  }
-
-  // Fixed top-center amber indicator needle — sits cleanly BELOW the label (zero overlap!)
-  drawLine(
-    color = accentColor,
-    start = Offset(cx, cy - radius + 1.dp.toPx()),
-    end = Offset(cx, cy - radius - 14.dp.toPx()),
-    strokeWidth = (if (isPrimary) 2.6.dp else 2.dp).toPx(),
-    cap = StrokeCap.Round,
-  )
-
-  for (i in labels.indices) {
-    val deg = -90f + (i - scrollPos) * stepDeg
-    if (deg !in -166f..-14f) continue
-
-    val rad = deg * PI / 180.0
-    val isMajor = showLabel.getOrElse(i) { true }
-    val isSelected = i == selectedIndex
-
-    // Smooth tick length hierarchy
-    val innerLen = when {
-      isSelected -> 12.dp.toPx()
-      isMajor -> 10.dp.toPx()
-      else -> 5.5.dp.toPx()
-    }
-    val p1 = Offset(cx + radius * cos(rad).toFloat(), cy + radius * sin(rad).toFloat())
-    val p2 = Offset(cx + (radius - innerLen) * cos(rad).toFloat(), cy + (radius - innerLen) * sin(rad).toFloat())
-
-    // Gentle edge fade as ticks roll off the sides of the dome
-    val edgeAlpha = (1f - (abs(deg + 90f) / 78f)).coerceIn(0.18f, 1f)
-
-    drawLine(
-      color = when {
-        isSelected -> accentColor
-        isMajor -> Color.White.copy(alpha = (if (isPrimary) 0.9f else 0.65f) * edgeAlpha)
-        else -> Color.White.copy(alpha = (if (isPrimary) 0.45f else 0.30f) * edgeAlpha)
-      },
-      start = p1,
-      end = p2,
-      strokeWidth = if (isSelected) 2.4.dp.toPx() else if (isMajor) 1.5.dp.toPx() else 1.1.dp.toPx(),
-      cap = StrokeCap.Round,
-    )
-
-    // Tangential label cleanly ABOVE the tick & needle (zero overlap!)
-    if (isMajor || isSelected) {
-      val labelR = radius + (if (isPrimary) 17.dp else 13.dp).toPx()
-      val lx = cx + labelR * cos(rad).toFloat()
-      val ly = cy + labelR * sin(rad).toFloat()
-      val baseColor = if (isSelected) accentColor else Color.White.copy(alpha = if (isPrimary) 0.9f else 0.62f)
-      textPaint.color = baseColor.copy(alpha = baseColor.alpha * edgeAlpha).toArgb()
-      rotate(degrees = deg + 90f, pivot = Offset(lx, ly)) {
-        drawContext.canvas.nativeCanvas.drawText(labels[i], lx, ly + 4.dp.toPx(), textPaint)
       }
     }
   }

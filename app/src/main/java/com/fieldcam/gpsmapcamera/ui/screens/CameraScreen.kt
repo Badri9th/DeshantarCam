@@ -144,6 +144,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -399,6 +400,7 @@ fun CameraScreen(
   var maxZoomRatio by remember { mutableFloatStateOf(6f) }
   var showFilters by remember { mutableStateOf(false) }
   var showExposurePanel by remember { mutableStateOf(false) }
+  var activeTopMenu by remember { mutableStateOf("") } // "", "aspect", "timer", "more", "fx"
   var showAspectMenu by remember { mutableStateOf(false) }
   var showProfileDialog by remember { mutableStateOf(false) }
   var countdown by remember { mutableIntStateOf(0) }
@@ -761,10 +763,14 @@ fun CameraScreen(
       }
       val customPhotoSize = CameraCapabilitiesHelper.parseResolutionKey(selectedPhotoKey)
 
-      // Keep Camera HAL preview in native 16:9 (1920x1080 / 1280x720) to avoid sensor stretch on phones like RMX3197.
-      // ImageCapture honors user-selected hardware photo resolution when configured, else defaults to native 16:9 4K/max.
+      // Match preview aspect ratio strategy to user-selected framing (4:3, 16:9, 1:1)
+      val previewAspectStrategy = if (isVideoMode || settings.aspectRatio == CameraAspectRatio.RATIO_16_9) {
+        AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+      } else {
+        AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+      }
       val previewResSelector = ResolutionSelector.Builder()
-        .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+        .setAspectRatioStrategy(previewAspectStrategy)
         .setResolutionStrategy(
           ResolutionStrategy(
             Size(1920, 1080),
@@ -998,12 +1004,17 @@ fun CameraScreen(
         }
       }
     } else {
-      // Viewfinder
-      val effectiveViewfinderRatio = if (isVideoMode || settings.aspectRatio == CameraAspectRatio.RATIO_16_9) {
+      // Viewfinder (smoothly animated aspect ratio with clipToBounds so PreviewView never overflows!)
+      val targetViewfinderRatio = if (isVideoMode || settings.aspectRatio == CameraAspectRatio.RATIO_16_9) {
         9f / 16f
       } else {
         1f / settings.aspectRatio.ratio
       }
+      val effectiveViewfinderRatio by animateFloatAsState(
+        targetValue = targetViewfinderRatio,
+        animationSpec = tween(220),
+        label = "viewfinderRatio",
+      )
       val latestTouchAction by rememberUpdatedState(settings.touchAction)
       val latestIsEvLocked by rememberUpdatedState(settings.isEvLocked)
       val latestIsVideo by rememberUpdatedState(isVideoMode)
@@ -1016,6 +1027,7 @@ fun CameraScreen(
           .align(Alignment.Center)
           .fillMaxWidth()
           .aspectRatio(effectiveViewfinderRatio)
+          .clipToBounds()
           .then(
             if (isRecordingVideo) Modifier.border(2.5.dp, Color(0xFFEF4444))
             else Modifier
@@ -1203,20 +1215,23 @@ fun CameraScreen(
       }
     }
 
-    // Top Camera Controls Toolbar (every icon rotates with phone & supports long-press tooltip!)
+    // Ultra-Clean 4-Icon Top Toolbar (Flash • Aspect • Timer • More ▾)
+    // Icons rotate smoothly with phone orientation; bar stays pinned cleanly at top!
     Column(
       modifier = Modifier
         .align(Alignment.TopCenter)
         .fillMaxWidth()
         .statusBarsPadding()
-        .background(Color.Black.copy(alpha = 0.52f))
-        .padding(horizontal = 6.dp, vertical = 4.dp),
+        .background(Color(0xD90E151D))
+        .padding(horizontal = 12.dp, vertical = 6.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
+        // 1. Flash (Auto / ON always-lit torch / Off)
         val flashLabel = when (flashMode) {
           ImageCapture.FLASH_MODE_ON -> "Flash: On"
           ImageCapture.FLASH_MODE_OFF -> "Flash: Off"
@@ -1241,189 +1256,278 @@ fun CameraScreen(
             },
             contentDescription = flashLabel,
             tint = if (flashMode == ImageCapture.FLASH_MODE_ON) DeshantarAmber else Color.White,
+            modifier = Modifier.size(22.dp),
           )
         }
 
-        val timerLabel = if (settings.timerSeconds > 0) "Shutter Timer: ${settings.timerSeconds}s" else "Shutter Timer: Off"
-        TooltipIconButton(
-          rotationDeg = uiRot,
-          onLongClick = { showTooltip(timerLabel) },
-          onClick = {
-            val next = when (settings.timerSeconds) {
-              0 -> 3
-              3 -> 5
-              5 -> 10
-              else -> 0
-            }
-            viewModel.updateSettings { it.copy(timerSeconds = next) }
-          },
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Timer, contentDescription = timerLabel, tint = Color.White, modifier = Modifier.size(20.dp))
-            if (settings.timerSeconds > 0) {
-              Text("${settings.timerSeconds}s", color = Color.Yellow, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            }
-          }
-        }
-
-        val ratioLabel = "Aspect Ratio (${settings.aspectRatio.label})"
-        Box {
-          Row(
-            modifier = Modifier
-              .graphicsLayer { rotationZ = uiRot }
-              .clip(RoundedCornerShape(8.dp))
-              .background(Color.White.copy(alpha = 0.16f))
-              .combinedClickable(
-                onClick = { showAspectMenu = true },
-                onLongClick = { showTooltip(ratioLabel) },
-              )
-              .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(settings.aspectRatio.label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            Icon(
-              imageVector = Icons.Default.ArrowDropDown,
-              contentDescription = ratioLabel,
-              tint = Color.White,
-              modifier = Modifier.size(16.dp),
+        // 2. Aspect Ratio pill (drops sleek horizontal pill bar right below)
+        val ratioOpen = activeTopMenu == "aspect"
+        Row(
+          modifier = Modifier
+            .graphicsLayer { rotationZ = uiRot }
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (ratioOpen) DeshantarAmber else Color.White.copy(alpha = 0.14f))
+            .combinedClickable(
+              onClick = { activeTopMenu = if (ratioOpen) "" else "aspect" },
+              onLongClick = { showTooltip("Aspect Ratio (${settings.aspectRatio.label})") },
             )
-          }
-          DropdownMenu(
-            expanded = showAspectMenu,
-            onDismissRequest = { showAspectMenu = false },
-            shape = RoundedCornerShape(16.dp),
-            containerColor = Color(0xFF0F172A),
-            tonalElevation = 8.dp,
-            shadowElevation = 12.dp,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              CameraAspectRatio.entries.forEach { ar ->
-                val isCurrent = settings.aspectRatio == ar
-                val sub = when (ar) {
-                  CameraAspectRatio.RATIO_4_3 -> "Std"
-                  CameraAspectRatio.RATIO_16_9 -> "Wide"
-                  CameraAspectRatio.RATIO_1_1 -> "Sq"
-                }
-                Column(
-                  modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (isCurrent) Color(0xFF38BDF8) else Color(0xFF1E293B))
-                    .border(
-                      width = 1.dp,
-                      color = if (isCurrent) Color(0xFFE0F2FE) else Color.White.copy(alpha = 0.10f),
-                      shape = RoundedCornerShape(12.dp),
-                    )
-                    .clickable {
-                      showAspectMenu = false
-                      viewModel.updateSettings { cur ->
-                        fun matchesRatio(key: String): Boolean {
-                          val sz = CameraCapabilitiesHelper.parseResolutionKey(key) ?: return true
-                          val r = sz.width.toFloat() / sz.height.toFloat().coerceAtLeast(1f)
-                          return when (ar) {
-                            CameraAspectRatio.RATIO_16_9 -> abs(r - 16f / 9f) < 0.08f
-                            CameraAspectRatio.RATIO_4_3 -> abs(r - 4f / 3f) < 0.08f
-                            CameraAspectRatio.RATIO_1_1 -> abs(r - 1f) < 0.06f || abs(r - 4f / 3f) < 0.08f
-                          }
-                        }
-                        cur.copy(
-                          aspectRatio = ar,
-                          backPhotoResolutionKey = if (matchesRatio(cur.backPhotoResolutionKey)) cur.backPhotoResolutionKey else "AUTO",
-                          frontPhotoResolutionKey = if (matchesRatio(cur.frontPhotoResolutionKey)) cur.frontPhotoResolutionKey else "AUTO",
-                        )
-                      }
-                    }
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                  horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                  Text(
-                    text = ar.label,
-                    color = if (isCurrent) Color(0xFF002538) else Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                  )
-                  Text(
-                    text = sub,
-                    color = if (isCurrent) Color(0xFF002538).copy(alpha = 0.78f) else Color.White.copy(alpha = 0.65f),
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Medium,
-                  )
-                }
-              }
-            }
-          }
-        }
-
-        val gridLabel = "Grid Overlay (${settings.gridMode.label})"
-        TooltipIconButton(
-          rotationDeg = uiRot,
-          onLongClick = { showTooltip(gridLabel) },
-          onClick = {
-            val vals = GridMode.entries
-            val next = vals[(vals.indexOf(settings.gridMode) + 1) % vals.size]
-            viewModel.updateSettings { it.copy(gridMode = next) }
-          },
-        ) {
-          Icon(
-            Icons.Default.GridOn,
-            contentDescription = gridLabel,
-            tint = if (settings.gridMode != GridMode.NONE) Color(0xFF38BDF8) else Color.White,
-          )
-        }
-
-        val qrLabel = if (settings.qrScanEnabled) "QR Code Scanner (On)" else "QR Code Scanner (Off)"
-        TooltipIconButton(
-          rotationDeg = uiRot,
-          onLongClick = { showTooltip(qrLabel) },
-          onClick = {
-            viewModel.updateSettings { it.copy(qrScanEnabled = !it.qrScanEnabled) }
-          },
-        ) {
-          Icon(
-            Icons.Default.QrCodeScanner,
-            contentDescription = qrLabel,
-            tint = if (settings.qrScanEnabled) DeshantarAmber else Color.White,
-          )
-        }
-
-        val fxLabel = "FX Color Filters (${settings.activeFilter.label})"
-        TooltipIconButton(
-          rotationDeg = uiRot,
-          onLongClick = { showTooltip(fxLabel) },
-          onClick = { showFilters = !showFilters },
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
           Text(
-            text = "FX",
-            color = if (settings.activeFilter != CameraFilter.NORMAL) DeshantarAmber else Color.White,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 13.sp,
+            text = settings.aspectRatio.label,
+            color = if (ratioOpen) Color(0xFF1A1000) else Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+          )
+          Icon(
+            imageVector = Icons.Default.ArrowDropDown,
+            contentDescription = "Aspect Ratio",
+            tint = if (ratioOpen) Color(0xFF1A1000) else Color.White,
+            modifier = Modifier.size(16.dp),
           )
         }
 
-        TooltipIconButton(
-          rotationDeg = uiRot,
-          onLongClick = { showTooltip("Settings & File Naming") },
-          onClick = onOpenSettings,
+        // 3. Timer pill (drops sleek horizontal pill bar right below)
+        val timerOpen = activeTopMenu == "timer"
+        Row(
+          modifier = Modifier
+            .graphicsLayer { rotationZ = uiRot }
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+              when {
+                timerOpen -> DeshantarAmber
+                settings.timerSeconds > 0 -> DeshantarAmber.copy(alpha = 0.25f)
+                else -> Color.White.copy(alpha = 0.14f)
+              }
+            )
+            .combinedClickable(
+              onClick = { activeTopMenu = if (timerOpen) "" else "timer" },
+              onLongClick = { showTooltip("Shutter Timer") },
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-          Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White)
+          Icon(
+            Icons.Default.Timer,
+            contentDescription = "Timer",
+            tint = if (timerOpen) Color(0xFF1A1000) else if (settings.timerSeconds > 0) DeshantarAmberBright else Color.White,
+            modifier = Modifier.size(18.dp),
+          )
+          if (settings.timerSeconds > 0) {
+            Text(
+              "${settings.timerSeconds}s",
+              color = if (timerOpen) Color(0xFF1A1000) else DeshantarAmberBright,
+              fontSize = 11.sp,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+        }
+
+        // 4. More (▾) dropdown holding Grid, FX Filters, QR Scanner & Settings
+        val moreOpen = activeTopMenu == "more" || activeTopMenu == "fx"
+        val hasMoreActive = settings.gridMode != GridMode.NONE || settings.qrScanEnabled || settings.activeFilter != CameraFilter.NORMAL
+        Box(
+          modifier = Modifier
+            .graphicsLayer { rotationZ = uiRot }
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(
+              when {
+                moreOpen -> DeshantarAmber
+                hasMoreActive -> DeshantarAmber.copy(alpha = 0.22f)
+                else -> Color.White.copy(alpha = 0.14f)
+              }
+            )
+            .combinedClickable(
+              onClick = { activeTopMenu = if (moreOpen) "" else "more" },
+              onLongClick = { showTooltip("Grid, FX Filters, QR & Settings") },
+            ),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Default.ArrowDropDown,
+            contentDescription = "More tools",
+            tint = if (moreOpen) Color(0xFF1A1000) else if (hasMoreActive) DeshantarAmberBright else Color.White,
+            modifier = Modifier.size(22.dp),
+          )
         }
       }
 
-      if (showFilters) {
+      // Drop-down horizontal pill bar for Aspect Ratio
+      if (activeTopMenu == "aspect") {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        ) {
+          CameraAspectRatio.entries.forEach { ar ->
+            val selected = settings.aspectRatio == ar
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (selected) DeshantarAmber else Color.White.copy(alpha = 0.12f))
+                .clickable {
+                  activeTopMenu = ""
+                  viewModel.updateSettings { cur ->
+                    fun matchesRatio(key: String): Boolean {
+                      val sz = CameraCapabilitiesHelper.parseResolutionKey(key) ?: return true
+                      val r = sz.width.toFloat() / sz.height.toFloat().coerceAtLeast(1f)
+                      return when (ar) {
+                        CameraAspectRatio.RATIO_16_9 -> abs(r - 16f / 9f) < 0.08f
+                        CameraAspectRatio.RATIO_4_3 -> abs(r - 4f / 3f) < 0.08f
+                        CameraAspectRatio.RATIO_1_1 -> abs(r - 1f) < 0.06f || abs(r - 4f / 3f) < 0.08f
+                      }
+                    }
+                    cur.copy(
+                      aspectRatio = ar,
+                      backPhotoResolutionKey = if (matchesRatio(cur.backPhotoResolutionKey)) cur.backPhotoResolutionKey else "AUTO",
+                      frontPhotoResolutionKey = if (matchesRatio(cur.frontPhotoResolutionKey)) cur.frontPhotoResolutionKey else "AUTO",
+                    )
+                  }
+                }
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            ) {
+              Text(
+                text = ar.label,
+                color = if (selected) Color(0xFF1A1000) else Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+          }
+        }
+      }
+
+      // Drop-down horizontal pill bar for Timer
+      if (activeTopMenu == "timer") {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        ) {
+          listOf(0, 3, 5, 10).forEach { sec ->
+            val selected = settings.timerSeconds == sec
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (selected) DeshantarAmber else Color.White.copy(alpha = 0.12f))
+                .clickable {
+                  activeTopMenu = ""
+                  viewModel.updateSettings { it.copy(timerSeconds = sec) }
+                }
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+              Text(
+                text = if (sec == 0) "Off" else "${sec}s",
+                color = if (selected) Color(0xFF1A1000) else Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+          }
+        }
+      }
+
+      // Drop-down horizontal pill bar for More (Grid • FX • QR • Settings)
+      if (activeTopMenu == "more") {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          val gridOn = settings.gridMode != GridMode.NONE
+          Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(16.dp))
+              .background(if (gridOn) DeshantarAmber else Color.White.copy(alpha = 0.12f))
+              .clickable {
+                val vals = GridMode.entries
+                val next = vals[(vals.indexOf(settings.gridMode) + 1) % vals.size]
+                viewModel.updateSettings { it.copy(gridMode = next) }
+              }
+              .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(Icons.Default.GridOn, contentDescription = null, tint = if (gridOn) Color(0xFF1A1000) else Color.White, modifier = Modifier.size(16.dp))
+            Text(
+              if (gridOn) settings.gridMode.label else "Grid",
+              color = if (gridOn) Color(0xFF1A1000) else Color.White,
+              fontSize = 11.sp,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+
+          val fxOn = settings.activeFilter != CameraFilter.NORMAL
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(16.dp))
+              .background(if (fxOn) DeshantarAmber else Color.White.copy(alpha = 0.12f))
+              .clickable { activeTopMenu = "fx" }
+              .padding(horizontal = 12.dp, vertical = 6.dp),
+          ) {
+            Text(
+              if (fxOn) settings.activeFilter.label else "FX",
+              color = if (fxOn) Color(0xFF1A1000) else Color.White,
+              fontSize = 11.sp,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+
+          Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(16.dp))
+              .background(if (settings.qrScanEnabled) DeshantarAmber else Color.White.copy(alpha = 0.12f))
+              .clickable { viewModel.updateSettings { it.copy(qrScanEnabled = !it.qrScanEnabled) } }
+              .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = if (settings.qrScanEnabled) Color(0xFF1A1000) else Color.White, modifier = Modifier.size(16.dp))
+            Text("QR", color = if (settings.qrScanEnabled) Color(0xFF1A1000) else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+          }
+
+          Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(16.dp))
+              .background(Color.White.copy(alpha = 0.12f))
+              .clickable {
+                activeTopMenu = ""
+                onOpenSettings()
+              }
+              .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(Icons.Default.Settings, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+            Text("Settings", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+          }
+        }
+      }
+
+      // Drop-down horizontal FX Filters pill strip
+      if (activeTopMenu == "fx" || showFilters) {
         LazyRow(
           horizontalArrangement = Arrangement.spacedBy(6.dp),
-          modifier = Modifier.padding(bottom = 4.dp),
+          modifier = Modifier.padding(bottom = 2.dp),
         ) {
           items(CameraFilter.entries) { filter ->
-            FilterChip(
-              selected = settings.activeFilter == filter,
-              onClick = { viewModel.updateSettings { it.copy(activeFilter = filter) } },
-              label = { Text(filter.label, fontSize = 11.sp) },
-            )
+            val selected = settings.activeFilter == filter
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (selected) DeshantarAmber else Color.White.copy(alpha = 0.12f))
+                .clickable { viewModel.updateSettings { it.copy(activeFilter = filter) } }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+              Text(
+                filter.label,
+                color = if (selected) Color(0xFF1A1000) else Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+              )
+            }
           }
         }
       }
