@@ -62,6 +62,7 @@ import coil.compose.rememberAsyncImagePainter
 import com.fieldcam.gpsmapcamera.export.BeforeAfterPair
 import com.fieldcam.gpsmapcamera.export.BeforeAfterReportConfig
 import com.fieldcam.gpsmapcamera.export.PdfReportConfig
+import com.fieldcam.gpsmapcamera.export.ReportGenerators
 import com.fieldcam.gpsmapcamera.model.MediaItem
 import com.fieldcam.gpsmapcamera.ui.MainViewModel
 import kotlinx.coroutines.launch
@@ -81,7 +82,7 @@ fun ReportsScreen(
     viewModel.refreshMedia()
   }
 
-  var activeTab by remember { mutableStateOf("PDF") } // PDF, BEF_AFT, KMZ
+  var activeTab by remember { mutableStateOf("PDF") } // PDF, BEF_AFT, KMZ, CSV
   var isBusy by remember { mutableStateOf(false) }
   var statusMsg by remember { mutableStateOf<String?>(null) }
 
@@ -113,6 +114,18 @@ fun ReportsScreen(
   var includeRoute by remember { mutableStateOf(true) }
   var includeAddrTime by remember { mutableStateOf(true) }
 
+  // CSV Survey Log State
+  val selectedCsvIds = remember { mutableStateListOf<Long>() }
+  var csvTitle by remember { mutableStateOf("Field Survey Log") }
+  var csvGeotaggedOnly by remember { mutableStateOf(false) }
+  var csvIncludeVideos by remember { mutableStateOf(true) }
+  val csvPool = remember(allMedia, csvGeotaggedOnly, csvIncludeVideos) {
+    allMedia.filter { item ->
+      (csvIncludeVideos || !item.isVideo) &&
+        (!csvGeotaggedOnly || (item.latitude != null && item.longitude != null))
+    }
+  }
+
   fun shareGeneratedFile(uri: Uri, mimeType: String, title: String) {
     val intent = Intent(Intent.ACTION_SEND).apply {
       type = mimeType
@@ -143,6 +156,7 @@ fun ReportsScreen(
           FilterChip(selected = activeTab == "PDF", onClick = { activeTab = "PDF" }, label = { Text("PDF Photo Report") })
           FilterChip(selected = activeTab == "BEF_AFT", onClick = { activeTab = "BEF_AFT" }, label = { Text("Before / After") })
           FilterChip(selected = activeTab == "KMZ", onClick = { activeTab = "KMZ" }, label = { Text("KML / KMZ") })
+          FilterChip(selected = activeTab == "CSV", onClick = { activeTab = "CSV" }, label = { Text("CSV") })
         }
       }
 
@@ -166,13 +180,36 @@ fun ReportsScreen(
           }
 
           item {
-            Text("Select Photos (${selectedPdfIds.size}/25)", fontWeight = FontWeight.Bold)
+            Text("Select Photos (${selectedPdfIds.size}/${ReportGenerators.MAX_PDF_PHOTOS})", fontWeight = FontWeight.Bold)
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.padding(top = 4.dp),
+            ) {
+              OutlinedButton(
+                enabled = photos.isNotEmpty(),
+                onClick = {
+                  selectedPdfIds.clear()
+                  selectedPdfIds.addAll(photos.take(ReportGenerators.MAX_PDF_PHOTOS).map { it.id })
+                },
+              ) { Text("Select Max (${minOf(photos.size, ReportGenerators.MAX_PDF_PHOTOS)})") }
+              if (selectedPdfIds.isNotEmpty()) {
+                OutlinedButton(onClick = { selectedPdfIds.clear() }) { Text("Clear") }
+              }
+            }
+            if (photos.size > ReportGenerators.MAX_PDF_PHOTOS || selectedPdfIds.size >= ReportGenerators.MAX_PDF_PHOTOS) {
+              Text(
+                "Note: PDF reports are capped at ${ReportGenerators.MAX_PDF_PHOTOS} photos (${photos.size} available). Use the CSV tab for unlimited survey logs.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.padding(top = 4.dp),
+              )
+            }
             PhotoPickerStrip(
               photos = photos,
               isSelected = { it.id in selectedPdfIds },
               onToggle = { item ->
                 if (item.id in selectedPdfIds) selectedPdfIds.remove(item.id)
-                else if (selectedPdfIds.size < 25) selectedPdfIds.add(item.id)
+                else if (selectedPdfIds.size < ReportGenerators.MAX_PDF_PHOTOS) selectedPdfIds.add(item.id)
               },
             )
           }
@@ -280,13 +317,39 @@ fun ReportsScreen(
           }
 
           item {
-            Text("Select Geotagged Photos (${selectedKmzIds.size}/100 • Available: ${geotagged.size})", fontWeight = FontWeight.Bold)
+            Text(
+              "Select Geotagged Photos (${selectedKmzIds.size}/${ReportGenerators.MAX_KML_ITEMS} • Available: ${geotagged.size})",
+              fontWeight = FontWeight.Bold,
+            )
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.padding(top = 4.dp),
+            ) {
+              OutlinedButton(
+                enabled = geotagged.isNotEmpty(),
+                onClick = {
+                  selectedKmzIds.clear()
+                  selectedKmzIds.addAll(geotagged.take(ReportGenerators.MAX_KML_ITEMS).map { it.id })
+                },
+              ) { Text("Select Max (${minOf(geotagged.size, ReportGenerators.MAX_KML_ITEMS)})") }
+              if (selectedKmzIds.isNotEmpty()) {
+                OutlinedButton(onClick = { selectedKmzIds.clear() }) { Text("Clear") }
+              }
+            }
+            if (geotagged.size > ReportGenerators.MAX_KML_ITEMS || selectedKmzIds.size >= ReportGenerators.MAX_KML_ITEMS) {
+              Text(
+                "Note: KML/KMZ exports are capped at ${ReportGenerators.MAX_KML_ITEMS} items (${geotagged.size} geotagged available). Use the CSV tab for unlimited records.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.padding(top = 4.dp),
+              )
+            }
             PhotoPickerStrip(
               photos = geotagged,
               isSelected = { it.id in selectedKmzIds },
               onToggle = { item ->
                 if (item.id in selectedKmzIds) selectedKmzIds.remove(item.id)
-                else if (selectedKmzIds.size < 100) selectedKmzIds.add(item.id)
+                else if (selectedKmzIds.size < ReportGenerators.MAX_KML_ITEMS) selectedKmzIds.add(item.id)
               },
             )
           }
@@ -315,6 +378,86 @@ fun ReportsScreen(
             }
           }
         }
+
+        "CSV" -> {
+          val selectedCsvItems = csvPool.filter { it.id in selectedCsvIds }
+          item {
+            OutlinedTextField(
+              csvTitle,
+              { csvTitle = it },
+              label = { Text("CSV Report Title") },
+              modifier = Modifier.fillMaxWidth(),
+            )
+            ToggleRow("Geotagged Items Only", csvGeotaggedOnly) { csvGeotaggedOnly = it }
+            ToggleRow("Include Videos", csvIncludeVideos) { csvIncludeVideos = it }
+            Card(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+              Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Excel / QGIS / ArcGIS Ready (Unlimited)", fontWeight = FontWeight.Bold)
+                Text(
+                  "UTF-8 with BOM and RFC-4180 escaping. Columns: Filename, Type, Timestamp, Latitude, Longitude, Altitude_m, UTM, MGRS, PlusCode, Address, GoogleMapsUrl, Folder, SizeBytes.",
+                  style = MaterialTheme.typography.bodySmall,
+                )
+              }
+            }
+          }
+
+          item {
+            Text(
+              if (selectedCsvItems.isEmpty()) "Optional Selection (Exporting all ${csvPool.size})"
+              else "Selected Items (${selectedCsvItems.size}/${csvPool.size})",
+              fontWeight = FontWeight.Bold,
+            )
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.padding(top = 4.dp),
+            ) {
+              OutlinedButton(
+                enabled = csvPool.isNotEmpty(),
+                onClick = {
+                  selectedCsvIds.clear()
+                  selectedCsvIds.addAll(csvPool.map { it.id })
+                },
+              ) { Text("Select All (${csvPool.size})") }
+              if (selectedCsvIds.isNotEmpty()) {
+                OutlinedButton(onClick = { selectedCsvIds.clear() }) { Text("Clear") }
+              }
+            }
+            PhotoPickerStrip(
+              photos = csvPool,
+              isSelected = { it.id in selectedCsvIds },
+              onToggle = { item ->
+                if (item.id in selectedCsvIds) selectedCsvIds.remove(item.id)
+                else selectedCsvIds.add(item.id)
+              },
+            )
+          }
+
+          item {
+            val exportTarget = if (selectedCsvItems.isNotEmpty()) selectedCsvItems else csvPool
+            Button(
+              enabled = !isBusy && exportTarget.isNotEmpty(),
+              onClick = {
+                scope.launch {
+                  isBusy = true
+                  val uri = ReportGenerators.exportCsv(context, exportTarget, csvTitle)
+                  isBusy = false
+                  if (uri != null) {
+                    statusMsg = "CSV exported (${exportTarget.size} records)"
+                    shareGeneratedFile(uri, "text/csv", "Share CSV Survey Log")
+                  } else {
+                    statusMsg = "CSV export failed"
+                  }
+                }
+              },
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                if (selectedCsvItems.isNotEmpty()) "Export Selected (${selectedCsvItems.size}) & Share CSV"
+                else "Export All (${csvPool.size}) & Share CSV",
+              )
+            }
+          }
+        }
       }
 
       item { Spacer(Modifier.height(24.dp)) }
@@ -333,7 +476,7 @@ private fun PhotoPickerStrip(
     return
   }
   LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-    items(photos, key = { it.id }) { item ->
+    items(photos, key = { "${it.isVideo}_${it.id}" }) { item ->
       val selected = isSelected(item)
       Box(
         modifier = Modifier
@@ -352,6 +495,19 @@ private fun PhotoPickerStrip(
           contentScale = ContentScale.Crop,
           modifier = Modifier.fillMaxSize(),
         )
+        if (item.isVideo) {
+          Text(
+            "VID",
+            color = Color.White,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+              .align(Alignment.BottomStart)
+              .padding(3.dp)
+              .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
+              .padding(horizontal = 4.dp, vertical = 1.dp),
+          )
+        }
         if (selected) {
           Icon(
             Icons.Default.CheckCircle,

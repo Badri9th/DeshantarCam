@@ -468,4 +468,5 @@ data class BackupPayload(
   val version: Int = 1,
   val locations: List<SavedLocation> = emptyList(),
   val notes: List<NotePreset> = emptyList(),
+  val settings: AppSettings? = null,
 )

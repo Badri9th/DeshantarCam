@@ -65,6 +65,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,6 +78,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -154,10 +156,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -203,6 +209,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 @kotlin.OptIn(ExperimentalFoundationApi::class)
 @OptIn(ExperimentalCamera2Interop::class)
@@ -407,6 +414,8 @@ fun CameraScreen(
   var countdown by remember { mutableIntStateOf(0) }
   var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
   var focusLocked by remember { mutableStateOf(false) }
+  var isDraggingEvSlider by remember { mutableStateOf(false) }
+  var viewfinderSize by remember { mutableStateOf(IntSize.Zero) }
   var focusLongPressJob by remember { mutableStateOf<Job?>(null) }
   var focusTorchJob by remember { mutableStateOf<Job?>(null) }
   val focusScale = remember { androidx.compose.animation.core.Animatable(1.45f) }
@@ -420,21 +429,31 @@ fun CameraScreen(
       if (zoomRatio in 0.98f..1.02f) zoomPillVisible = false
     }
   }
-  LaunchedEffect(isFrontCamera) {
-    zoomRatio = 1f
-    focusLocked = false
-    focusTapOffset = null
-  }
-  LaunchedEffect(focusTapOffset, focusLocked) {
-    if (focusTapOffset != null) {
+  var lastAnimatedTap by remember { mutableStateOf<Offset?>(null) }
+  var lastAnimatedLocked by remember { mutableStateOf(false) }
+  LaunchedEffect(focusTapOffset, focusLocked, isDraggingEvSlider) {
+    val tap = focusTapOffset
+    if (tap == null) {
+      lastAnimatedTap = null
+      lastAnimatedLocked = false
+      return@LaunchedEffect
+    }
+    if (isDraggingEvSlider) {
+      focusScale.snapTo(1f)
+      focusAlpha.snapTo(1f)
+      return@LaunchedEffect
+    }
+    if (tap != lastAnimatedTap || focusLocked != lastAnimatedLocked) {
+      lastAnimatedTap = tap
+      lastAnimatedLocked = focusLocked
       focusScale.snapTo(if (focusLocked) 1.18f else 1.48f)
       focusAlpha.snapTo(1f)
       focusScale.animateTo(1f, tween(210))
-      if (!focusLocked) {
-        delay(1250L)
-        focusAlpha.animateTo(0f, tween(280))
-        if (!focusLocked) focusTapOffset = null
-      }
+    }
+    if (!focusLocked) {
+      delay(1250L)
+      focusAlpha.animateTo(0f, tween(280))
+      if (!focusLocked && !isDraggingEvSlider) focusTapOffset = null
     }
   }
   var activeRecording by remember { mutableStateOf<Recording?>(null) }
@@ -476,10 +495,31 @@ fun CameraScreen(
   var proExpanded by remember { mutableStateOf(false) }
   var activeProControls by remember { mutableStateOf<List<ProControlType>>(emptyList()) }
   var showZoomDial by remember { mutableStateOf(false) }
-  var proState by remember { mutableStateOf(ProCameraState()) }
+  var proState by remember { mutableStateOf(ProCameraState(evIndex = settings.evIndex)) }
   var proMaxFocusDiopters by remember { mutableFloatStateOf(8f) }
   var proIsoRange by remember { mutableStateOf(100..3200) }
   var proShutterRangeNs by remember { mutableStateOf(250_000L..1_000_000_000L) }
+
+  // Reset zoom, focus lock, and manual Pro overrides when switching lenses
+  // (preserve launch-time settings.evIndex sync on initial composition)
+  var lastLensIsFront by remember { mutableStateOf(isFrontCamera) }
+  LaunchedEffect(isFrontCamera) {
+    zoomRatio = 1f
+    focusLocked = false
+    focusTapOffset = null
+    isDraggingEvSlider = false
+    if (lastLensIsFront != isFrontCamera) {
+      lastLensIsFront = isFrontCamera
+      proState = ProCameraState()
+    }
+  }
+
+  // Keep settings.evIndex synced with single source of truth proState.evIndex
+  LaunchedEffect(proState.evIndex) {
+    if (latestSettings.evIndex != proState.evIndex) {
+      viewModel.updateSettings { it.copy(evIndex = proState.evIndex) }
+    }
+  }
 
   // Hold stable binding rotation when recording so an active recording isn't interrupted by rotating
   var bindSurfaceRotation by remember { mutableIntStateOf(targetSurfaceRotation) }
@@ -521,7 +561,13 @@ fun CameraScreen(
   LaunchedEffect(proState, cameraRef) {
     val cam = cameraRef ?: return@LaunchedEffect
     runCatching {
-      cam.cameraControl.setExposureCompensationIndex(proState.evIndex.coerceIn(evMinIndex, evMaxIndex))
+      val expState = cam.cameraInfo.exposureState
+      val isAeOff = proState.iso != null || proState.shutterTimeNs != null
+      if (expState.isExposureCompensationSupported) {
+        evMinIndex = expState.exposureCompensationRange.lower
+        evMaxIndex = expState.exposureCompensationRange.upper
+        evStepSize = expState.exposureCompensationStep.toFloat()
+      }
       val c2Ctrl = Camera2CameraControl.from(cam.cameraControl)
       if (!proState.hasAnyManualOverride) {
         c2Ctrl.clearCaptureRequestOptions()
@@ -532,7 +578,7 @@ fun CameraScreen(
           builder.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
           builder.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, fd)
         }
-        if (proState.iso != null || proState.shutterTimeNs != null) {
+        if (isAeOff) {
           builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
           proState.iso?.let { isoVal ->
             builder.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, isoVal)
@@ -547,6 +593,9 @@ fun CameraScreen(
           }
         }
         c2Ctrl.setCaptureRequestOptions(builder.build())
+      }
+      if (expState.isExposureCompensationSupported && !isAeOff) {
+        cam.cameraControl.setExposureCompensationIndex(proState.evIndex.coerceIn(evMinIndex, evMaxIndex))
       }
     }
   }
@@ -582,19 +631,6 @@ fun CameraScreen(
       previewView.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
     } else {
       previewView.setLayerType(View.LAYER_TYPE_NONE, null)
-    }
-  }
-
-  // Apply EV compensation to camera hardware whenever changed or camera bound
-  LaunchedEffect(cameraRef, settings.evIndex) {
-    val cam = cameraRef ?: return@LaunchedEffect
-    val state = cam.cameraInfo.exposureState
-    if (state.isExposureCompensationSupported) {
-      evMinIndex = state.exposureCompensationRange.lower
-      evMaxIndex = state.exposureCompensationRange.upper
-      evStepSize = state.exposureCompensationStep.toFloat()
-      val clamped = settings.evIndex.coerceIn(evMinIndex, evMaxIndex)
-      cam.cameraControl.setExposureCompensationIndex(clamped)
     }
   }
 
@@ -994,7 +1030,10 @@ fun CameraScreen(
           evMinIndex = st.exposureCompensationRange.lower
           evMaxIndex = st.exposureCompensationRange.upper
           evStepSize = st.exposureCompensationStep.toFloat()
-          cam.cameraControl.setExposureCompensationIndex(settings.evIndex.coerceIn(evMinIndex, evMaxIndex))
+          val isAeOff = proState.iso != null || proState.shutterTimeNs != null
+          if (!isAeOff) {
+            cam.cameraControl.setExposureCompensationIndex(proState.evIndex.coerceIn(evMinIndex, evMaxIndex))
+          }
         }
       }
     }, ContextCompat.getMainExecutor(context))
@@ -1040,6 +1079,7 @@ fun CameraScreen(
           .align(Alignment.Center)
           .fillMaxWidth()
           .aspectRatio(effectiveViewfinderRatio)
+          .onSizeChanged { viewfinderSize = it }
           .clipToBounds()
           .then(
             if (isRecordingVideo) Modifier.border(2.5.dp, Color(0xFFEF4444))
@@ -1083,7 +1123,7 @@ fun CameraScreen(
                     focusLongPressJob?.cancel()
                     focusLongPressJob = scope.launch {
                       delay(500L)
-                      if (!didPinchInGesture && !latestIsVideo) {
+                      if (!didPinchInGesture) {
                         didLockInGesture = true
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         focusTapOffset = Offset(holdX, holdY)
@@ -1189,6 +1229,176 @@ fun CameraScreen(
               radius = (if (focusLocked) 4.dp else 2.8.dp).toPx(),
               center = pt,
             )
+          }
+
+          // Inline vertical EV/brightness drag slider beside the focus reticle
+          val isAeOff = proState.iso != null || proState.shutterTimeNs != null
+          if (!isAeOff && evMaxIndex > evMinIndex && viewfinderSize.width > 0 && viewfinderSize.height > 0) {
+            val density = LocalDensity.current
+            val latestProState by rememberUpdatedState(proState)
+            val latestEvMin by rememberUpdatedState(evMinIndex)
+            val latestEvMax by rememberUpdatedState(evMaxIndex)
+            val sliderW = 42.dp
+            val sliderH = 132.dp
+            val trackH = 104.dp
+            val knobSize = 20.dp
+            val labelH = 20.dp
+            val labelGap = 4.dp
+            val gap = 8.dp
+            val edgePad = 10.dp
+            val topSafe = if (focusLocked) 42.dp else 10.dp
+            val reticleHalfPx = with(density) { 34.dp.toPx() * s }
+            val sliderWPx = with(density) { sliderW.toPx() }
+            val sliderHPx = with(density) { sliderH.toPx() }
+            val travelHPx = with(density) { (trackH - knobSize).toPx() }.coerceAtLeast(1f)
+            val gapPx = with(density) { gap.toPx() }
+            val edgePadPx = with(density) { edgePad.toPx() }
+            val topSafePx = with(density) { topSafe.toPx() }
+
+            val rightX = pt.x + reticleHalfPx + gapPx
+            val rawX = if (rightX + sliderWPx <= viewfinderSize.width - edgePadPx) {
+              rightX
+            } else {
+              pt.x - reticleHalfPx - gapPx - sliderWPx
+            }
+            val maxX = (viewfinderSize.width - sliderWPx - edgePadPx).coerceAtLeast(edgePadPx)
+            val clampedX = rawX.coerceIn(edgePadPx, maxX)
+
+            val rawY = pt.y - with(density) { (labelH + labelGap + trackH / 2f).toPx() }
+            val maxY = (viewfinderSize.height - sliderHPx - edgePadPx).coerceAtLeast(topSafePx)
+            val clampedY = rawY.coerceIn(topSafePx, maxY)
+
+            val evRangeSpan = (evMaxIndex - evMinIndex).coerceAtLeast(1)
+            val fraction = ((proState.evIndex - evMinIndex).toFloat() / evRangeSpan).coerceIn(0f, 1f)
+            val zeroFraction = ((0 - evMinIndex).toFloat() / evRangeSpan).coerceIn(0f, 1f)
+            val evDisplayVal = proState.evIndex * evStepSize
+            val showReadout = isDraggingEvSlider || proState.evIndex != 0
+            val sliderEnabled = !latestIsEvLocked
+            var dragEvFloat by remember { mutableFloatStateOf(proState.evIndex.toFloat()) }
+
+            Column(
+              modifier = Modifier
+                .offset { IntOffset(clampedX.roundToInt(), clampedY.roundToInt()) }
+                .width(sliderW)
+                .height(sliderH)
+                .graphicsLayer { alpha = a * (if (sliderEnabled) 1f else 0.45f) }
+                .pointerInput(pt, sliderEnabled) {
+                  if (!sliderEnabled) return@pointerInput
+                  detectVerticalDragGestures(
+                    onDragStart = {
+                      dragEvFloat = latestProState.evIndex.toFloat()
+                      isDraggingEvSlider = true
+                    },
+                    onDragEnd = { isDraggingEvSlider = false },
+                    onDragCancel = { isDraggingEvSlider = false },
+                    onVerticalDrag = { change, dragAmount ->
+                      change.consume()
+                      val span = (latestEvMax - latestEvMin).coerceAtLeast(1)
+                      dragEvFloat = (dragEvFloat - (dragAmount / travelHPx) * span)
+                        .coerceIn(latestEvMin.toFloat(), latestEvMax.toFloat())
+                      val nextEv = dragEvFloat.roundToInt().coerceIn(latestEvMin, latestEvMax)
+                      if (nextEv != latestProState.evIndex) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        proState = latestProState.copy(evIndex = nextEv)
+                      }
+                    },
+                  )
+                },
+              horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+              Box(
+                modifier = Modifier.height(labelH),
+                contentAlignment = Alignment.Center,
+              ) {
+                if (showReadout) {
+                  Box(
+                    modifier = Modifier
+                      .clip(RoundedCornerShape(8.dp))
+                      .background(Color.Black.copy(alpha = 0.62f))
+                      .padding(horizontal = 5.dp, vertical = 1.dp),
+                  ) {
+                    Text(
+                      text = String.format(Locale.US, "%+.1f", evDisplayVal),
+                      color = DeshantarAmberBright,
+                      fontSize = 9.5.sp,
+                      fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                    )
+                  }
+                }
+              }
+              Spacer(Modifier.height(labelGap))
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(trackH),
+                contentAlignment = Alignment.TopCenter,
+              ) {
+                val travelH = trackH - knobSize
+                val knobOffsetY = travelH * (1f - fraction)
+                Canvas(
+                  modifier = Modifier
+                    .fillMaxSize()
+                    .padding(vertical = knobSize / 2),
+                ) {
+                  val cx = size.width / 2f
+                  val trackW = 2.4.dp.toPx()
+                  val haloW = 4.2.dp.toPx()
+                  // Subtle dark halo for contrast on bright backgrounds
+                  drawLine(
+                    color = Color.Black.copy(alpha = 0.38f),
+                    start = Offset(cx, 0f),
+                    end = Offset(cx, size.height),
+                    strokeWidth = haloW,
+                    cap = StrokeCap.Round,
+                  )
+                  // Base track
+                  drawLine(
+                    color = Color.White.copy(alpha = 0.35f),
+                    start = Offset(cx, 0f),
+                    end = Offset(cx, size.height),
+                    strokeWidth = trackW,
+                    cap = StrokeCap.Round,
+                  )
+                  // Active amber segment from 0 EV to current EV
+                  val zeroY = size.height * (1f - zeroFraction)
+                  val currY = size.height * (1f - fraction)
+                  if (abs(currY - zeroY) > 1f) {
+                    drawLine(
+                      color = reticleColor,
+                      start = Offset(cx, zeroY),
+                      end = Offset(cx, currY),
+                      strokeWidth = trackW,
+                      cap = StrokeCap.Round,
+                    )
+                  }
+                  // Neutral 0 EV tick
+                  drawLine(
+                    color = Color.White.copy(alpha = 0.72f),
+                    start = Offset(cx - 4.dp.toPx(), zeroY),
+                    end = Offset(cx + 4.dp.toPx(), zeroY),
+                    strokeWidth = 1.4.dp.toPx(),
+                    cap = StrokeCap.Round,
+                  )
+                }
+                Box(
+                  modifier = Modifier
+                    .offset(y = knobOffsetY)
+                    .size(knobSize)
+                    .clip(CircleShape)
+                    .background(Color(0xD90E151D))
+                    .border(1.4.dp, reticleColor, CircleShape),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Brightness6,
+                    contentDescription = "Exposure Brightness",
+                    tint = reticleColor,
+                    modifier = Modifier.size(13.dp),
+                  )
+                }
+              }
+            }
           }
         }
 
@@ -1648,7 +1858,7 @@ fun CameraScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              val evVal = settings.evIndex * evStepSize
+              val evVal = proState.evIndex * evStepSize
               Text(
                 text = String.format(Locale.US, "Exposure (EV): %+.1f", evVal),
                 color = Color.White,
@@ -1657,6 +1867,9 @@ fun CameraScreen(
               )
               Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = {
+                  if (!settings.isEvLocked) {
+                    proState = proState.copy(evIndex = 0)
+                  }
                   viewModel.updateSettings {
                     it.copy(
                       evIndex = if (it.isEvLocked) it.evIndex else 0,
@@ -1684,10 +1897,11 @@ fun CameraScreen(
               }
             }
             Slider(
-              value = settings.evIndex.toFloat(),
+              value = proState.evIndex.toFloat(),
               enabled = !settings.isEvLocked,
               onValueChange = { v ->
-                viewModel.updateSettings { it.copy(evIndex = v.toInt()) }
+                val nextEv = v.toInt().coerceIn(evMinIndex, evMaxIndex)
+                proState = proState.copy(evIndex = nextEv)
               },
               valueRange = evMinIndex.toFloat()..evMaxIndex.toFloat().coerceAtLeast(evMinIndex + 1f),
               modifier = Modifier.height(24.dp),
@@ -1893,9 +2107,6 @@ fun CameraScreen(
         evStepSize = evStepSize,
         onUpdateState = { next ->
           proState = next
-          if (next.evIndex != settings.evIndex) {
-            viewModel.updateSettings { it.copy(evIndex = next.evIndex) }
-          }
         },
       )
 

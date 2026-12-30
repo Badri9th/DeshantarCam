@@ -67,6 +67,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -149,6 +150,10 @@ fun AddGpsStampScreen(
   var photoMeta by remember { mutableStateOf<StampBitmapRenderer.PickedPhotoMetadata?>(null) }
   var videoMeta by remember { mutableStateOf<PickedVideoMetadata?>(null) }
   var mediaResolvedLoc by remember { mutableStateOf<ResolvedStampLocation?>(null) }
+  var isLoadingPreviewMeta by remember { mutableStateOf(false) }
+
+  var usePerItemExif by remember { mutableStateOf(false) }
+  val perItemExifActive = usePerItemExif && pickedUris.size > 1
 
   var locSource by remember { mutableStateOf(StampLocSource.CURRENT_GPS) }
   var selectedSavedId by remember { mutableStateOf<String?>(savedLocations.firstOrNull()?.id) }
@@ -187,8 +192,11 @@ fun AddGpsStampScreen(
       photoMeta = null
       videoMeta = null
       mediaResolvedLoc = null
+      isLoadingPreviewMeta = false
       return@LaunchedEffect
     }
+    isLoadingPreviewMeta = true
+    mediaResolvedLoc = null
     val isVid = VideoStampProcessor.isVideoUri(context, uri)
     if (isVid) {
       photoMeta = null
@@ -219,6 +227,7 @@ fun AddGpsStampScreen(
         customTimestampMs = pMeta.exifTimestampMs
       }
     }
+    isLoadingPreviewMeta = false
     if (customLatText.isBlank() && currentResolved.latitude != 0.0) {
       customLatText = String.format(Locale.US, "%.6f", currentResolved.latitude)
       customLngText = String.format(Locale.US, "%.6f", currentResolved.longitude)
@@ -285,6 +294,21 @@ fun AddGpsStampScreen(
     if (useCustomDateTime) customTimestampMs else System.currentTimeMillis()
   }
 
+  val fallbackLoc = remember(locSource, currentResolved, activeResolvedLoc) {
+    if (locSource == StampLocSource.MEDIA_META) currentResolved else activeResolvedLoc
+  }
+
+  val previewHasMetaLoc = if (currentIsVideo) videoMeta?.latLng != null else photoMeta?.exifLatLng != null
+  val previewMetaTimestampMs = if (currentIsVideo) videoMeta?.timestampMs else photoMeta?.exifTimestampMs
+
+  val previewResolvedLoc = remember(perItemExifActive, mediaResolvedLoc, fallbackLoc, activeResolvedLoc) {
+    if (perItemExifActive) mediaResolvedLoc ?: fallbackLoc else activeResolvedLoc
+  }
+
+  val previewTimestampMs = remember(perItemExifActive, previewMetaTimestampMs, activeTimestampMs) {
+    if (perItemExifActive) previewMetaTimestampMs ?: activeTimestampMs else activeTimestampMs
+  }
+
   val activeStampConfig = remember(settings.stampConfig, noteText, selectedTemplate, selectedPosition, stampScalePercent) {
     settings.stampConfig.copy(
       noteText = noteText,
@@ -299,7 +323,7 @@ fun AddGpsStampScreen(
     initialValue = null,
     key1 = currentPreviewUri,
     key2 = activeStampConfig,
-    key3 = Triple(activeResolvedLoc, activeTimestampMs, weather),
+    key3 = Triple(previewResolvedLoc, previewTimestampMs, weather),
   ) {
     val uri = currentPreviewUri ?: run {
       value = null
@@ -310,8 +334,8 @@ fun AddGpsStampScreen(
         context = context,
         sourceUri = uri,
         config = activeStampConfig,
-        resolvedLoc = activeResolvedLoc,
-        timestampMs = activeTimestampMs,
+        resolvedLoc = previewResolvedLoc,
+        timestampMs = previewTimestampMs,
         live = liveLoc,
         weather = weather,
         sensors = sensors,
@@ -321,8 +345,8 @@ fun AddGpsStampScreen(
         context = context,
         sourceUri = uri,
         config = activeStampConfig,
-        resolvedLoc = activeResolvedLoc,
-        timestampMs = activeTimestampMs,
+        resolvedLoc = previewResolvedLoc,
+        timestampMs = previewTimestampMs,
         live = liveLoc,
         weather = weather,
         sensors = sensors,
@@ -333,6 +357,9 @@ fun AddGpsStampScreen(
   fun runBatchStamp(andShare: Boolean) {
     if (pickedUris.isEmpty() || isSaving) return
     val urisSnapshot = pickedUris.toList()
+    val batchUsePerItemExif = perItemExifActive
+    val batchFallbackLoc = fallbackLoc
+    val batchFallbackTs = activeTimestampMs
     isSaving = true
     videoTranscodePct = 0
     statusMsg = null
@@ -340,6 +367,8 @@ fun AddGpsStampScreen(
       val savedUris = ArrayList<Uri>()
       var hadPhoto = false
       var hadVideo = false
+      var exifGpsUsedCount = 0
+      var exifTsUsedCount = 0
 
       for ((idx, uri) in urisSnapshot.withIndex()) {
         val isVid = VideoStampProcessor.isVideoUri(context, uri)
@@ -351,29 +380,46 @@ fun AddGpsStampScreen(
           saveProgressText = "Stamping photo ${idx + 1} / ${urisSnapshot.size}…"
         }
 
-        val perItemLoc = if (locSource == StampLocSource.MEDIA_META) {
-          val coords = if (isVid) {
-            VideoStampProcessor.readVideoMetadata(context, uri)?.latLng
+        val shouldReadItemMeta = batchUsePerItemExif || locSource == StampLocSource.MEDIA_META
+        val itemPhotoMeta = if (!isVid && shouldReadItemMeta) {
+          StampBitmapRenderer.readPhotoMetadata(context, uri)
+        } else null
+        val itemVideoMeta = if (isVid && shouldReadItemMeta) {
+          VideoStampProcessor.readVideoMetadata(context, uri)
+        } else null
+
+        val perItemCoords = if (isVid) itemVideoMeta?.latLng else itemPhotoMeta?.exifLatLng
+        val perItemLoc = if (shouldReadItemMeta) {
+          if (perItemCoords != null) {
+            if (batchUsePerItemExif) exifGpsUsedCount++
+            viewModel.resolveCoordinatesToLocation(perItemCoords.first, perItemCoords.second)
           } else {
-            StampBitmapRenderer.readPhotoMetadata(context, uri)?.exifLatLng
-          }
-          if (coords != null) {
-            viewModel.resolveCoordinatesToLocation(coords.first, coords.second)
-          } else {
-            activeResolvedLoc
+            batchFallbackLoc
           }
         } else {
           activeResolvedLoc
         }
 
+        val perItemTimestampMs = if (batchUsePerItemExif) {
+          val metaTs = if (isVid) itemVideoMeta?.timestampMs else itemPhotoMeta?.exifTimestampMs
+          if (metaTs != null) {
+            exifTsUsedCount++
+            metaTs
+          } else {
+            batchFallbackTs
+          }
+        } else {
+          batchFallbackTs
+        }
+
         val saved = if (isVid) {
           videoTranscodePct = 0
-          viewModel.stampGalleryVideo(uri, activeStampConfig, perItemLoc, activeTimestampMs) { pct ->
+          viewModel.stampGalleryVideo(uri, activeStampConfig, perItemLoc, perItemTimestampMs) { pct ->
             videoTranscodePct = pct
             saveProgressText = "Encoding video ${idx + 1} / ${urisSnapshot.size} ($pct%)…"
           }
         } else {
-          viewModel.stampGalleryPhoto(uri, activeStampConfig, perItemLoc, activeTimestampMs)
+          viewModel.stampGalleryPhoto(uri, activeStampConfig, perItemLoc, perItemTimestampMs)
         }
         if (saved != null) savedUris += saved
       }
@@ -382,7 +428,11 @@ fun AddGpsStampScreen(
       saveProgressText = null
       videoTranscodePct = 0
       if (savedUris.isNotEmpty()) {
-        statusMsg = "Saved ${savedUris.size} GPS-stamped file(s)!"
+        statusMsg = if (batchUsePerItemExif) {
+          "Saved ${savedUris.size} file(s) • $exifGpsUsedCount EXIF GPS, $exifTsUsedCount EXIF dates"
+        } else {
+          "Saved ${savedUris.size} GPS-stamped file(s)!"
+        }
         if (andShare) {
           val mime = when {
             hadPhoto && hadVideo -> "*/*"
@@ -519,12 +569,13 @@ fun AddGpsStampScreen(
     ) {
       // Pinned Live Stamped Preview at the top when media is selected
       if (pickedUris.isNotEmpty()) {
-        Box(
+        Column(
           modifier = Modifier
             .fillMaxWidth()
             .background(Color.Black)
             .padding(horizontal = 12.dp, vertical = 8.dp),
-          contentAlignment = Alignment.Center,
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           Box(
             modifier = Modifier
@@ -581,6 +632,53 @@ fun AddGpsStampScreen(
                   fontSize = 10.sp,
                   fontWeight = FontWeight.Bold,
                   modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+              }
+            }
+          }
+
+          if (perItemExifActive) {
+            val hintColor = when {
+              isLoadingPreviewMeta -> Color.White.copy(alpha = 0.75f)
+              previewHasMetaLoc && previewMetaTimestampMs != null -> Color(0xFF9AE6B4)
+              else -> Color(0xFFFBD38D)
+            }
+            val datePattern = if (settings.stampConfig.use24Hour) "dd MMM yy, HH:mm" else "dd MMM yy, hh:mm a"
+            val tsLabel = SimpleDateFormat(datePattern, Locale.getDefault()).format(Date(previewTimestampMs))
+            val hintText = if (isLoadingPreviewMeta) {
+              "Reading item EXIF metadata…"
+            } else {
+              val gpsPart = if (previewHasMetaLoc) {
+                "EXIF GPS: ${previewResolvedLoc.shortAddress.ifBlank { CoordinateConverter.formatCoordinates(previewResolvedLoc.latitude, previewResolvedLoc.longitude, CoordinateFormat.DECIMAL) }}"
+              } else {
+                "No EXIF GPS (fallback: ${fallbackLoc.shortAddress.ifBlank { "Current" }})"
+              }
+              val datePart = if (previewMetaTimestampMs != null) "EXIF: $tsLabel" else "Fallback date: $tsLabel"
+              "$gpsPart • $datePart"
+            }
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = Color.White.copy(alpha = 0.12f),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Icon(
+                  imageVector = if (previewHasMetaLoc || isLoadingPreviewMeta) Icons.Default.LocationOn else Icons.Default.Schedule,
+                  contentDescription = null,
+                  tint = hintColor,
+                  modifier = Modifier.size(13.dp),
+                )
+                Text(
+                  text = hintText,
+                  color = hintColor,
+                  fontSize = 10.sp,
+                  fontWeight = FontWeight.Medium,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
                 )
               }
             }
@@ -736,16 +834,83 @@ fun AddGpsStampScreen(
               )
             }
           }
+
+          if (pickedUris.size > 1) {
+            val toggleBatchExif: (Boolean) -> Unit = { enabled ->
+              usePerItemExif = enabled
+              if (enabled && locSource == StampLocSource.MEDIA_META) {
+                locSource = StampLocSource.CURRENT_GPS
+              }
+            }
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = if (usePerItemExif) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+              } else {
+                MaterialTheme.colorScheme.surface
+              },
+              border = BorderStroke(
+                width = 1.dp,
+                color = if (usePerItemExif) {
+                  MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                } else {
+                  MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                },
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { toggleBatchExif(!usePerItemExif) },
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Default.LocationOn,
+                  contentDescription = null,
+                  tint = if (usePerItemExif) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "Use each item's own EXIF GPS & timestamp (fallback to Current)",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  Text(
+                    text = if (usePerItemExif) {
+                      "Reads each file's GPS & capture date; falls back to selections below when missing."
+                    } else {
+                      "Off: applies one shared location & time to all ${pickedUris.size} items."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Switch(
+                  checked = usePerItemExif,
+                  onCheckedChange = toggleBatchExif,
+                )
+              }
+            }
+          }
         }
       }
 
       // Card 2: Location Source
       StampSectionCard(
         title = "Location on Stamp",
-        subtitle = activeResolvedLoc.shortAddress.ifBlank { "Live GPS Coordinates" },
+        subtitle = if (perItemExifActive) {
+          "Per-item EXIF GPS (fallback: ${fallbackLoc.shortAddress.ifBlank { "Current GPS" }})"
+        } else {
+          activeResolvedLoc.shortAddress.ifBlank { "Live GPS Coordinates" }
+        },
         icon = Icons.Default.LocationOn,
       ) {
-        val hasMetaLoc = if (currentIsVideo) videoMeta?.latLng != null else photoMeta?.exifLatLng != null
+        val hasMetaLoc = previewHasMetaLoc
         Surface(
           shape = RoundedCornerShape(12.dp),
           color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -754,7 +919,7 @@ fun AddGpsStampScreen(
           Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             StampLocSource.entries.forEach { src ->
               val enabled = when (src) {
-                StampLocSource.MEDIA_META -> hasMetaLoc
+                StampLocSource.MEDIA_META -> hasMetaLoc && !perItemExifActive
                 StampLocSource.SAVED -> savedLocations.isNotEmpty()
                 else -> true
               }
@@ -860,7 +1025,12 @@ fun AddGpsStampScreen(
       }
       StampSectionCard(
         title = "Date & Time",
-        subtitle = if (useCustomDateTime) "Custom: $activeDateLabel" else "Using Current Date & Time",
+        subtitle = if (perItemExifActive) {
+          if (useCustomDateTime) "Per-item EXIF date (fallback: $activeDateLabel)"
+          else "Per-item EXIF date (fallback: Current Time)"
+        } else {
+          if (useCustomDateTime) "Custom: $activeDateLabel" else "Using Current Date & Time"
+        },
         icon = Icons.Default.Schedule,
       ) {
         Surface(

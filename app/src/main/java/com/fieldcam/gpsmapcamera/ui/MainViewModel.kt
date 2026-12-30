@@ -87,6 +87,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val _mediaItems = MutableStateFlow<List<MediaItem>>(emptyList())
   val mediaItems: StateFlow<List<MediaItem>> = _mediaItems.asStateFlow()
 
+  private val _mediaLoaded = MutableStateFlow(false)
+  val mediaLoaded: StateFlow<Boolean> = _mediaLoaded.asStateFlow()
+
   private val _lastCapturedUri = MutableStateFlow<Uri?>(null)
   val lastCapturedUri: StateFlow<Uri?> = _lastCapturedUri.asStateFlow()
 
@@ -151,6 +154,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       val list = MediaRepository.loadCapturedMedia(getApplication())
       _mediaItems.value = list
+      _mediaLoaded.value = true
       val latest = list.firstOrNull()
       if (latest != null) {
         _lastCapturedUri.value = Uri.parse(latest.uriString)
@@ -347,17 +351,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun exportBackupBytes(): ByteArray {
+  fun exportBackupBytes(
+    passphrase: String = "",
+    includeSettings: Boolean = true,
+  ): ByteArray {
     val payload = BackupPayload(
+      version = 2,
       locations = savedLocations.value,
       notes = notes.value,
+      settings = if (includeSettings) settings.value else null,
     )
-    return BackupCrypto.encrypt(payload)
+    return BackupCrypto.encrypt(payload, passphrase)
   }
 
-  fun importBackupBytes(bytes: ByteArray): String {
-    val payload = BackupCrypto.decrypt(bytes) ?: return "Invalid or corrupted .gmc backup file"
+  fun importBackupBytes(
+    bytes: ByteArray,
+    passphrase: String = "",
+    includeSettings: Boolean = true,
+  ): String {
+    val payload = BackupCrypto.decrypt(bytes, passphrase)
+      ?: return "Invalid passphrase or corrupted .gmc backup file"
     val (locsAdded, notesAdded) = settingsRepo.mergeBackup(payload.locations, payload.notes)
+    val importedSettings = payload.settings
+    if (includeSettings && importedSettings != null) {
+      val availableLocationIds = savedLocations.value.map { it.id }.toSet()
+      val availableProfileIds = importedSettings.projectProfiles.map { it.id }.toSet()
+      settingsRepo.updateSettings { cur ->
+        val validManualId = importedSettings.selectedManualLocationId
+          ?.takeIf { it in availableLocationIds }
+          ?: cur.selectedManualLocationId?.takeIf { it in availableLocationIds }
+        val validProfileId = importedSettings.activeProfileId
+          ?.takeIf { it in availableProfileIds }
+        importedSettings.copy(
+          activeFolderName = importedSettings.activeFolderName.ifBlank { cur.activeFolderName },
+          customFolders = importedSettings.customFolders.ifEmpty { cur.customFolders },
+          selectedManualLocationId = validManualId,
+          activeProfileId = validProfileId,
+        )
+      }
+      val showSound = settings.value.stampConfig.showSoundLevel
+      if (showSound) sensorManager.startSoundMeter() else sensorManager.stopSoundMeter()
+      return "Imported $locsAdded locations, $notesAdded notes, and app settings & profiles"
+    }
+    if (importedSettings != null) {
+      return "Imported $locsAdded locations and $notesAdded notes (settings skipped)"
+    }
     return "Imported $locsAdded locations and $notesAdded notes"
   }
 

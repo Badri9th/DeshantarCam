@@ -29,9 +29,13 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
@@ -44,6 +48,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -54,6 +59,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import java.util.Locale
 import androidx.compose.ui.Alignment
@@ -61,6 +67,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -93,13 +101,32 @@ fun LocationScreen(
   val saved by viewModel.savedLocations.collectAsState()
   var message by remember { mutableStateOf<String?>(null) }
 
+  var showExportDialog by rememberSaveable { mutableStateOf(false) }
+  var exportPassphrase by rememberSaveable { mutableStateOf("") }
+  var exportIncludeSettings by rememberSaveable { mutableStateOf(true) }
+  var exportPassphraseVisible by remember { mutableStateOf(false) }
+
+  var showImportDialog by rememberSaveable { mutableStateOf(false) }
+  var importPassphrase by rememberSaveable { mutableStateOf("") }
+  var importIncludeSettings by rememberSaveable { mutableStateOf(true) }
+  var importPassphraseVisible by remember { mutableStateOf(false) }
+
   val exportLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/octet-stream")
   ) { uri ->
     if (uri != null) {
       runCatching {
-        context.contentResolver.openOutputStream(uri)?.use { it.write(viewModel.exportBackupBytes()) }
-        message = "Exported encrypted .gmc backup"
+        val bytes = viewModel.exportBackupBytes(
+          passphrase = exportPassphrase,
+          includeSettings = exportIncludeSettings,
+        )
+        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+        exportPassphrase = ""
+        message = if (exportIncludeSettings) {
+          "Exported encrypted backup (locations, notes & settings)"
+        } else {
+          "Exported encrypted backup (locations & notes)"
+        }
       }.onFailure { message = "Export failed: ${it.message}" }
     }
   }
@@ -110,7 +137,15 @@ fun LocationScreen(
     if (uri != null) {
       runCatching {
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
-        message = viewModel.importBackupBytes(bytes)
+        val result = viewModel.importBackupBytes(
+          bytes = bytes,
+          passphrase = importPassphrase,
+          includeSettings = importIncludeSettings,
+        )
+        if (!result.startsWith("Invalid")) {
+          importPassphrase = ""
+        }
+        message = result
       }.onFailure { message = "Import failed: ${it.message}" }
     }
   }
@@ -119,6 +154,124 @@ fun LocationScreen(
     !loc.enforceGeofence || (live.hasFix && CoordinateConverter.distanceMeters(live.latitude, live.longitude, loc.latitude, loc.longitude) <= loc.radiusMeters)
   }
   val lockedOutRangeList = saved.filter { it !in selectableList }
+
+  if (showExportDialog) {
+    AlertDialog(
+      onDismissRequest = { showExportDialog = false },
+      title = { Text("Export Encrypted Backup") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(
+            "Saves a v2 AES-GCM encrypted .gmc file (PBKDF2-SHA256, 100k iterations).",
+            style = MaterialTheme.typography.bodySmall,
+          )
+          OutlinedTextField(
+            value = exportPassphrase,
+            onValueChange = { exportPassphrase = it },
+            label = { Text("Passphrase (optional)") },
+            supportingText = { Text("Leave blank to use default compatibility key") },
+            singleLine = true,
+            visualTransformation = if (exportPassphraseVisible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+              IconButton(onClick = { exportPassphraseVisible = !exportPassphraseVisible }) {
+                Icon(
+                  imageVector = if (exportPassphraseVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                  contentDescription = if (exportPassphraseVisible) "Hide passphrase" else "Show passphrase",
+                )
+              }
+            },
+            modifier = Modifier.fillMaxWidth(),
+          )
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { exportIncludeSettings = !exportIncludeSettings },
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Checkbox(
+              checked = exportIncludeSettings,
+              onCheckedChange = { exportIncludeSettings = it },
+            )
+            Text("Include app settings & profiles", style = MaterialTheme.typography.bodyMedium)
+          }
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showExportDialog = false }) {
+          Text("Cancel")
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showExportDialog = false
+            exportLauncher.launch("locations_backup.gmc")
+          },
+        ) {
+          Text("Export")
+        }
+      },
+    )
+  }
+
+  if (showImportDialog) {
+    AlertDialog(
+      onDismissRequest = { showImportDialog = false },
+      title = { Text("Import Encrypted Backup") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(
+            "Supports both v2 and legacy v1 .gmc backup files.",
+            style = MaterialTheme.typography.bodySmall,
+          )
+          OutlinedTextField(
+            value = importPassphrase,
+            onValueChange = { importPassphrase = it },
+            label = { Text("Passphrase (optional)") },
+            supportingText = { Text("Leave blank if exported without a custom passphrase") },
+            singleLine = true,
+            visualTransformation = if (importPassphraseVisible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+              IconButton(onClick = { importPassphraseVisible = !importPassphraseVisible }) {
+                Icon(
+                  imageVector = if (importPassphraseVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                  contentDescription = if (importPassphraseVisible) "Hide passphrase" else "Show passphrase",
+                )
+              }
+            },
+            modifier = Modifier.fillMaxWidth(),
+          )
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { importIncludeSettings = !importIncludeSettings },
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Checkbox(
+              checked = importIncludeSettings,
+              onCheckedChange = { importIncludeSettings = it },
+            )
+            Text("Include app settings & profiles", style = MaterialTheme.typography.bodyMedium)
+          }
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showImportDialog = false }) {
+          Text("Cancel")
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showImportDialog = false
+            importLauncher.launch(arrayOf("*/*"))
+          },
+        ) {
+          Text("Select File")
+        }
+      },
+    )
+  }
 
   Scaffold(
     topBar = {
@@ -133,10 +286,10 @@ fun LocationScreen(
           IconButton(onClick = { viewModel.locationManager.refreshOnce() }) {
             Icon(Icons.Default.MyLocation, contentDescription = "Refresh GPS")
           }
-          IconButton(onClick = { exportLauncher.launch("locations_backup.gmc") }) {
+          IconButton(onClick = { showExportDialog = true }) {
             Icon(Icons.Default.Upload, contentDescription = "Export .gmc")
           }
-          IconButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) {
+          IconButton(onClick = { showImportDialog = true }) {
             Icon(Icons.Default.Download, contentDescription = "Import .gmc")
           }
         },
