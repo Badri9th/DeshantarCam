@@ -29,6 +29,7 @@ import com.fieldcam.gpsmapcamera.ui.screens.GalleryScreen
 import com.fieldcam.gpsmapcamera.ui.screens.LocationScreen
 import com.fieldcam.gpsmapcamera.ui.screens.MediaViewerScreen
 import com.fieldcam.gpsmapcamera.ui.screens.PhotoMapScreen
+import com.fieldcam.gpsmapcamera.ui.screens.ReportProblemScreen
 import com.fieldcam.gpsmapcamera.ui.screens.ReportsScreen
 import com.fieldcam.gpsmapcamera.ui.screens.SettingsScreen
 import com.fieldcam.gpsmapcamera.ui.screens.SplashScreen
@@ -235,6 +236,12 @@ class MainActivity : ComponentActivity() {
           composable("settings") {
             SettingsScreen(
               viewModel = viewModel,
+              onBack = { navController.popBackStack() },
+              onOpenReportProblem = { navController.navigate("report_problem") },
+            )
+          }
+          composable("report_problem") {
+            ReportProblemScreen(
               onBack = { navController.popBackStack() },
             )
           }

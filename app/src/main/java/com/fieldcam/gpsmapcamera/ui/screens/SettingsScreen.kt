@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
@@ -135,6 +136,7 @@ private enum class SettingsSheet {
 fun SettingsScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
+  onOpenReportProblem: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val uriHandler = LocalUriHandler.current
@@ -307,6 +309,13 @@ fun SettingsScreen(
       // ABOUT
       item {
         SettingsCategorySection("About") {
+          SettingsRow(
+            icon = Icons.Default.BugReport,
+            title = "Report a Problem",
+            value = "Bug, Idea, Question",
+            onClick = onOpenReportProblem,
+          )
+          RowDivider()
           SettingsRow(
             icon = Icons.Default.Info,
             title = "About DeshantarCam",
