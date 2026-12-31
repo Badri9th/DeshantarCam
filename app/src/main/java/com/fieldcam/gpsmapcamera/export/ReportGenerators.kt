@@ -10,11 +10,16 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
+import com.fieldcam.gpsmapcamera.data.CoordinateConverter
 import com.fieldcam.gpsmapcamera.model.MediaItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,6 +29,7 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -53,9 +59,53 @@ data class BeforeAfterReportConfig(
 
 object ReportGenerators {
 
+  const val MAX_PDF_PHOTOS = 60
+  const val MAX_KML_ITEMS = 250
+
   private const val PAGE_W = 595
   private const val PAGE_H = 842
   private const val MARGIN = 32f
+
+  private fun utcIsoFormat(): SimpleDateFormat =
+    SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+      timeZone = TimeZone.getTimeZone("UTC")
+    }
+
+  private fun readAltitudeMeters(context: Context, item: MediaItem): Double? {
+    val uri = Uri.parse(item.uriString)
+    if (!item.isVideo) {
+      val exifUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        runCatching { MediaStore.setRequireOriginal(uri) }.getOrDefault(uri)
+      } else {
+        uri
+      }
+      return runCatching {
+        context.contentResolver.openInputStream(exifUri)?.use { stream ->
+          val alt = ExifInterface(stream).getAltitude(Double.NaN)
+          if (alt.isFinite()) alt else null
+        }
+      }.getOrNull()
+    }
+    val mmr = MediaMetadataRetriever()
+    return try {
+      mmr.setDataSource(context, uri)
+      val isoLoc = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)
+      if (!isoLoc.isNullOrBlank()) {
+        Regex("[+-]\\d+(?:\\.\\d+)?[+-]\\d+(?:\\.\\d+)?([+-]\\d+(?:\\.\\d+)?)")
+          .find(isoLoc)
+          ?.groupValues
+          ?.getOrNull(1)
+          ?.toDoubleOrNull()
+          ?.takeIf { it.isFinite() }
+      } else {
+        null
+      }
+    } catch (_: Throwable) {
+      null
+    } finally {
+      runCatching { mmr.release() }
+    }
+  }
 
   private fun decodeScaledBitmap(context: Context, uriStr: String, maxDim: Int = 900): Bitmap? {
     return runCatching {
@@ -78,7 +128,8 @@ object ReportGenerators {
     config: PdfReportConfig,
   ): Uri? = withContext(Dispatchers.IO) {
     if (photos.isEmpty()) return@withContext null
-    val limited = photos.take(25)
+    val wasCapped = photos.size > MAX_PDF_PHOTOS
+    val limited = photos.take(MAX_PDF_PHOTOS)
     val doc = PdfDocument()
     var pageNum = 1
     var page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, pageNum).create())
@@ -92,6 +143,11 @@ object ReportGenerators {
     val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.rgb(71, 85, 105)
       textSize = 10.5f
+    }
+    val warnPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(180, 83, 9)
+      textSize = 10f
+      typeface = Typeface.DEFAULT_BOLD
     }
     val linkPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.rgb(2, 132, 199)
@@ -112,10 +168,20 @@ object ReportGenerators {
       config.reportBy.takeIf { it.isNotBlank() }?.let { "Report By: $it" },
       config.supervisor.takeIf { it.isNotBlank() }?.let { "Supervisor: $it" },
       config.remark.takeIf { it.isNotBlank() }?.let { "Remark: $it" },
+      "Photos: ${limited.size}" + if (wasCapped) " of ${photos.size}" else "",
       "Generated: ${SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date())}",
     )
     for (ml in metaLines) {
       canvas.drawText(ml, MARGIN, curY + 11f, subPaint)
+      curY += 15f
+    }
+    if (wasCapped) {
+      canvas.drawText(
+        "Note: Report capped at $MAX_PDF_PHOTOS photos (${photos.size} provided). Use CSV export for unlimited logs.",
+        MARGIN,
+        curY + 11f,
+        warnPaint,
+      )
       curY += 15f
     }
     curY += 8f
@@ -274,6 +340,62 @@ object ReportGenerators {
     shareUriForFile(context, outFile)
   }
 
+  suspend fun exportCsv(
+    context: Context,
+    items: List<MediaItem>,
+    title: String = "Field_Survey_Log",
+  ): Uri? = withContext(Dispatchers.IO) {
+    if (items.isEmpty()) return@withContext null
+
+    val dir = File(context.filesDir, "reports").apply { mkdirs() }
+    val safeName = title.ifBlank { "Field_Survey_Log" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
+    val outFile = File(dir, "${safeName}_${System.currentTimeMillis()}.csv")
+    val isoFmt = utcIsoFormat()
+
+    val sb = StringBuilder()
+    sb.append("Filename,Type,Timestamp,Latitude,Longitude,Altitude_m,UTM,MGRS,PlusCode,Address,GoogleMapsUrl,Folder,SizeBytes\r\n")
+    for (item in items) {
+      val lat = item.latitude
+      val lng = item.longitude
+      val hasCoords = lat != null && lng != null && (lat != 0.0 || lng != 0.0)
+      val alt = readAltitudeMeters(context, item)
+      val typeLabel = if (item.isVideo) "Video" else "Photo"
+      val timestamp = isoFmt.format(Date(item.dateAddedSec * 1000L))
+      val latStr = if (lat != null) String.format(Locale.US, "%.6f", lat) else ""
+      val lngStr = if (lng != null) String.format(Locale.US, "%.6f", lng) else ""
+      val altStr = alt?.let { String.format(Locale.US, "%.1f", it) } ?: ""
+      val utmStr = if (hasCoords) CoordinateConverter.toUtm(lat!!, lng!!) else ""
+      val mgrsStr = if (hasCoords) CoordinateConverter.toMgrs(lat!!, lng!!) else ""
+      val plusCodeStr = if (hasCoords) CoordinateConverter.encodePlusCode(lat!!, lng!!, full = true) else ""
+      val mapsUrl = if (hasCoords) String.format(Locale.US, "https://maps.google.com/?q=%.6f,%.6f", lat!!, lng!!) else ""
+
+      val row = listOf(
+        item.displayName,
+        typeLabel,
+        timestamp,
+        latStr,
+        lngStr,
+        altStr,
+        utmStr,
+        mgrsStr,
+        plusCodeStr,
+        item.addressHint,
+        mapsUrl,
+        item.folderName,
+        item.sizeBytes.toString(),
+      )
+      sb.append(row.joinToString(",") { escapeCsv(it) })
+      sb.append("\r\n")
+    }
+
+    FileOutputStream(outFile).use { fos ->
+      // UTF-8 BOM so Microsoft Excel detects Unicode addresses/symbols automatically.
+      fos.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
+      fos.write(sb.toString().toByteArray(Charsets.UTF_8))
+    }
+    shareUriForFile(context, outFile)
+  }
+
   suspend fun exportKmlOrKmz(
     context: Context,
     photos: List<MediaItem>,
@@ -282,14 +404,24 @@ object ReportGenerators {
     includeRouteLine: Boolean,
     includeAddressAndTime: Boolean,
   ): Uri? = withContext(Dispatchers.IO) {
-    val geotagged = photos.filter { it.latitude != null && it.longitude != null }.take(100)
-    if (geotagged.isEmpty()) return@withContext null
+    val allGeotagged = photos.filter { it.latitude != null && it.longitude != null }
+    if (allGeotagged.isEmpty()) return@withContext null
+    val geotagged = allGeotagged.take(MAX_KML_ITEMS)
+    val altitudes = geotagged.map { readAltitudeMeters(context, it) }
 
     val dir = File(context.filesDir, "reports").apply { mkdirs() }
     val safeName = title.ifBlank { "GPS_Map_Camera_Report" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
 
     if (!asKmz) {
-      val kml = buildKmlString(context, geotagged, title, false, includeRouteLine, includeAddressAndTime)
+      val kml = buildKmlString(
+        items = geotagged,
+        altitudes = altitudes,
+        totalGeotaggedCount = allGeotagged.size,
+        title = title,
+        isKmz = false,
+        includeRouteLine = includeRouteLine,
+        includeAddressAndTime = includeAddressAndTime,
+      )
       val outFile = File(dir, "${safeName}_${System.currentTimeMillis()}.kml")
       outFile.writeText(kml, Charsets.UTF_8)
       return@withContext shareUriForFile(context, outFile)
@@ -316,7 +448,15 @@ object ReportGenerators {
           bmp.recycle()
         }
       }
-      val kml = buildKmlString(context, geotagged, title, true, includeRouteLine, includeAddressAndTime)
+      val kml = buildKmlString(
+        items = geotagged,
+        altitudes = altitudes,
+        totalGeotaggedCount = allGeotagged.size,
+        title = title,
+        isKmz = true,
+        includeRouteLine = includeRouteLine,
+        includeAddressAndTime = includeAddressAndTime,
+      )
       zip.putNextEntry(ZipEntry("doc.kml"))
       zip.write(kml.toByteArray(Charsets.UTF_8))
       zip.closeEntry()
@@ -325,8 +465,9 @@ object ReportGenerators {
   }
 
   private fun buildKmlString(
-    context: Context,
     items: List<MediaItem>,
+    altitudes: List<Double?>,
+    totalGeotaggedCount: Int,
     title: String,
     isKmz: Boolean,
     includeRouteLine: Boolean,
@@ -336,6 +477,9 @@ object ReportGenerators {
     sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
     sb.append("<kml xmlns=\"http://www.opengis.net/kml/2.2\">\n<Document>\n")
     sb.append("  <name>${escapeXml(title.ifBlank { "DeshantarCam Report" })}</name>\n")
+    if (totalGeotaggedCount > items.size) {
+      sb.append("  <description>${escapeXml("Showing ${items.size} of $totalGeotaggedCount geotagged items (limit $MAX_KML_ITEMS per KML/KMZ export). Use CSV for unlimited logs.")}</description>\n")
+    }
     sb.append("  <open>1</open>\n")
     if (includeRouteLine && items.size >= 2) {
       sb.append("  <Style id=\"routePath\"><LineStyle><color>ff00b4ff</color><width>4</width></LineStyle></Style>\n")
@@ -346,29 +490,50 @@ object ReportGenerators {
     }
 
     val fmt = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
+    val isoFmt = utcIsoFormat()
     items.forEachIndexed { idx, item ->
       val lat = item.latitude ?: return@forEachIndexed
       val lng = item.longitude ?: return@forEachIndexed
+      val alt = altitudes.getOrNull(idx)
+      val altStr = alt?.let { String.format(Locale.US, "%.1f", it) } ?: "0"
+      val hasNonZeroCoords = lat != 0.0 || lng != 0.0
+      val typeLabel = if (item.isVideo) "Video" else "Photo"
+      val plusCode = if (hasNonZeroCoords) CoordinateConverter.encodePlusCode(lat, lng, full = true) else ""
+      val utm = if (hasNonZeroCoords) CoordinateConverter.toUtm(lat, lng) else ""
+      val mgrs = if (hasNonZeroCoords) CoordinateConverter.toMgrs(lat, lng) else ""
+      val capturedDate = Date(item.dateAddedSec * 1000L)
+
       sb.append("  <Placemark>\n")
       sb.append("    <name>${escapeXml(item.displayName)}</name>\n")
+      sb.append("    <TimeStamp><when>${isoFmt.format(capturedDate)}</when></TimeStamp>\n")
       sb.append("    <styleUrl>#pin_${idx + 1}</styleUrl>\n")
+      sb.append("    <ExtendedData>\n")
+      sb.append("      <Data name=\"Filename\"><value>${escapeXml(item.displayName)}</value></Data>\n")
+      sb.append("      <Data name=\"Folder\"><value>${escapeXml(item.folderName)}</value></Data>\n")
+      sb.append("      <Data name=\"PlusCode\"><value>${escapeXml(plusCode)}</value></Data>\n")
+      sb.append("      <Data name=\"UTM\"><value>${escapeXml(utm)}</value></Data>\n")
+      sb.append("      <Data name=\"MGRS\"><value>${escapeXml(mgrs)}</value></Data>\n")
+      sb.append("      <Data name=\"Type\"><value>${escapeXml(typeLabel)}</value></Data>\n")
+      sb.append("    </ExtendedData>\n")
       val desc = buildString {
         if (isKmz) append("<img src=\"files/photo_${idx + 1}.jpg\" width=\"360\"/><br/>")
         if (includeAddressAndTime) {
           if (item.addressHint.isNotBlank()) append("<b>Address:</b> ${escapeXml(item.addressHint)}<br/>")
-          append("<b>Captured:</b> ${fmt.format(Date(item.dateAddedSec * 1000L))}<br/>")
+          append("<b>Captured:</b> ${fmt.format(capturedDate)}<br/>")
         }
         append("<b>Coords:</b> $lat, $lng")
+        if (alt != null) append("<br/><b>Altitude:</b> ${String.format(Locale.US, "%.1f m", alt)}")
       }
       sb.append("    <description><![CDATA[$desc]]></description>\n")
-      sb.append("    <Point><coordinates>$lng,$lat,0</coordinates></Point>\n")
+      sb.append("    <Point><coordinates>$lng,$lat,$altStr</coordinates></Point>\n")
       sb.append("  </Placemark>\n")
     }
 
     if (includeRouteLine && items.size >= 2) {
       sb.append("  <Placemark><name>Survey Route</name><styleUrl>#routePath</styleUrl><LineString><tessellate>1</tessellate><coordinates>\n")
-      for (item in items) {
-        sb.append("      ${item.longitude},${item.latitude},0\n")
+      items.forEachIndexed { idx, item ->
+        val altStr = altitudes.getOrNull(idx)?.let { String.format(Locale.US, "%.1f", it) } ?: "0"
+        sb.append("      ${item.longitude},${item.latitude},$altStr\n")
       }
       sb.append("  </coordinates></LineString></Placemark>\n")
     }
@@ -400,5 +565,16 @@ object ReportGenerators {
   }
 
   private fun escapeXml(s: String): String =
-    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+    s.replace("&", "&amp;")
+      .replace("<", "&lt;")
+      .replace(">", "&gt;")
+      .replace("\"", "&quot;")
+      .replace("'", "&apos;")
+
+  private fun escapeCsv(s: String): String =
+    if (s.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
+      "\"${s.replace("\"", "\"\"")}\""
+    } else {
+      s
+    }
 }

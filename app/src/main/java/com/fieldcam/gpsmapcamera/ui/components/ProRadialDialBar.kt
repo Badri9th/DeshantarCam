@@ -178,6 +178,9 @@ fun ProRadialDialToolbar(
   evStepSize: Float,
   onUpdateState: (ProCameraState) -> Unit,
   modifier: Modifier = Modifier,
+  meteredIso: Int? = null,
+  meteredShutterNs: Long? = null,
+  meteredFocusDiopters: Float? = null,
 ) {
   val haptic = LocalHapticFeedback.current
   val arrowRotation by animateFloatAsState(
@@ -348,9 +351,21 @@ fun ProRadialDialToolbar(
           val isSecondary = isFirst && secondCtrl != null
 
           val valueLabel = when (ctrl) {
-            ProControlType.FOCUS -> formatFocusDistance(proState.focusDistance)
-            ProControlType.SHUTTER -> formatShutterSpeed(proState.shutterTimeNs)
-            ProControlType.ISO -> proState.iso?.toString() ?: "A"
+            ProControlType.FOCUS -> if (proState.focusDistance != null) {
+              formatFocusDistance(proState.focusDistance)
+            } else if (meteredFocusDiopters != null) {
+              "A ${formatFocusDistance(meteredFocusDiopters)}"
+            } else "A"
+            ProControlType.SHUTTER -> if (proState.shutterTimeNs != null) {
+              formatShutterSpeed(proState.shutterTimeNs)
+            } else if (meteredShutterNs != null) {
+              "A ${formatShutterSpeed(meteredShutterNs)}"
+            } else "A"
+            ProControlType.ISO -> if (proState.iso != null) {
+              proState.iso.toString()
+            } else if (meteredIso != null) {
+              "A $meteredIso"
+            } else "A"
             ProControlType.EXPOSURE -> {
               if (proState.evIndex == 0) "A" else {
                 val v = proState.evIndex * evStepSize

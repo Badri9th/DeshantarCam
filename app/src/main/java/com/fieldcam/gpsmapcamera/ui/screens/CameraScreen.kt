@@ -9,8 +9,11 @@ import android.graphics.Bitmap
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.PorterDuff
+import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.location.Location
 import android.os.Build
 import android.os.Environment
@@ -28,6 +31,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
@@ -65,6 +69,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,6 +82,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -136,6 +142,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -154,10 +161,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -203,6 +214,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 @kotlin.OptIn(ExperimentalFoundationApi::class)
 @OptIn(ExperimentalCamera2Interop::class)
@@ -407,6 +419,8 @@ fun CameraScreen(
   var countdown by remember { mutableIntStateOf(0) }
   var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
   var focusLocked by remember { mutableStateOf(false) }
+  var isDraggingEvSlider by remember { mutableStateOf(false) }
+  var viewfinderSize by remember { mutableStateOf(IntSize.Zero) }
   var focusLongPressJob by remember { mutableStateOf<Job?>(null) }
   var focusTorchJob by remember { mutableStateOf<Job?>(null) }
   val focusScale = remember { androidx.compose.animation.core.Animatable(1.45f) }
@@ -420,21 +434,31 @@ fun CameraScreen(
       if (zoomRatio in 0.98f..1.02f) zoomPillVisible = false
     }
   }
-  LaunchedEffect(isFrontCamera) {
-    zoomRatio = 1f
-    focusLocked = false
-    focusTapOffset = null
-  }
-  LaunchedEffect(focusTapOffset, focusLocked) {
-    if (focusTapOffset != null) {
+  var lastAnimatedTap by remember { mutableStateOf<Offset?>(null) }
+  var lastAnimatedLocked by remember { mutableStateOf(false) }
+  LaunchedEffect(focusTapOffset, focusLocked, isDraggingEvSlider) {
+    val tap = focusTapOffset
+    if (tap == null) {
+      lastAnimatedTap = null
+      lastAnimatedLocked = false
+      return@LaunchedEffect
+    }
+    if (isDraggingEvSlider) {
+      focusScale.snapTo(1f)
+      focusAlpha.snapTo(1f)
+      return@LaunchedEffect
+    }
+    if (tap != lastAnimatedTap || focusLocked != lastAnimatedLocked) {
+      lastAnimatedTap = tap
+      lastAnimatedLocked = focusLocked
       focusScale.snapTo(if (focusLocked) 1.18f else 1.48f)
       focusAlpha.snapTo(1f)
       focusScale.animateTo(1f, tween(210))
-      if (!focusLocked) {
-        delay(1250L)
-        focusAlpha.animateTo(0f, tween(280))
-        if (!focusLocked) focusTapOffset = null
-      }
+    }
+    if (!focusLocked) {
+      delay(1250L)
+      focusAlpha.animateTo(0f, tween(280))
+      if (!focusLocked && !isDraggingEvSlider) focusTapOffset = null
     }
   }
   var activeRecording by remember { mutableStateOf<Recording?>(null) }
@@ -476,10 +500,35 @@ fun CameraScreen(
   var proExpanded by remember { mutableStateOf(false) }
   var activeProControls by remember { mutableStateOf<List<ProControlType>>(emptyList()) }
   var showZoomDial by remember { mutableStateOf(false) }
-  var proState by remember { mutableStateOf(ProCameraState()) }
+  var proState by remember { mutableStateOf(ProCameraState(evIndex = settings.evIndex)) }
   var proMaxFocusDiopters by remember { mutableFloatStateOf(8f) }
   var proIsoRange by remember { mutableStateOf(100..3200) }
   var proShutterRangeNs by remember { mutableStateOf(250_000L..1_000_000_000L) }
+  var meteredIso by remember { mutableStateOf<Int?>(null) }
+  var meteredShutterNs by remember { mutableStateOf<Long?>(null) }
+  var meteredFocusDiopters by remember { mutableStateOf<Float?>(null) }
+  var lastMeterUpdateMs by remember { mutableLongStateOf(0L) }
+
+  // Reset zoom, focus lock, and manual Pro overrides when switching lenses
+  // (preserve launch-time settings.evIndex sync on initial composition)
+  var lastLensIsFront by remember { mutableStateOf(isFrontCamera) }
+  LaunchedEffect(isFrontCamera) {
+    zoomRatio = 1f
+    focusLocked = false
+    focusTapOffset = null
+    isDraggingEvSlider = false
+    if (lastLensIsFront != isFrontCamera) {
+      lastLensIsFront = isFrontCamera
+      proState = ProCameraState()
+    }
+  }
+
+  // Keep settings.evIndex synced with single source of truth proState.evIndex
+  LaunchedEffect(proState.evIndex) {
+    if (latestSettings.evIndex != proState.evIndex) {
+      viewModel.updateSettings { it.copy(evIndex = proState.evIndex) }
+    }
+  }
 
   // Hold stable binding rotation when recording so an active recording isn't interrupted by rotating
   var bindSurfaceRotation by remember { mutableIntStateOf(targetSurfaceRotation) }
@@ -521,7 +570,13 @@ fun CameraScreen(
   LaunchedEffect(proState, cameraRef) {
     val cam = cameraRef ?: return@LaunchedEffect
     runCatching {
-      cam.cameraControl.setExposureCompensationIndex(proState.evIndex.coerceIn(evMinIndex, evMaxIndex))
+      val expState = cam.cameraInfo.exposureState
+      val isAeOff = proState.iso != null || proState.shutterTimeNs != null
+      if (expState.isExposureCompensationSupported) {
+        evMinIndex = expState.exposureCompensationRange.lower
+        evMaxIndex = expState.exposureCompensationRange.upper
+        evStepSize = expState.exposureCompensationStep.toFloat()
+      }
       val c2Ctrl = Camera2CameraControl.from(cam.cameraControl)
       if (!proState.hasAnyManualOverride) {
         c2Ctrl.clearCaptureRequestOptions()
@@ -532,7 +587,7 @@ fun CameraScreen(
           builder.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
           builder.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, fd)
         }
-        if (proState.iso != null || proState.shutterTimeNs != null) {
+        if (isAeOff) {
           builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
           proState.iso?.let { isoVal ->
             builder.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, isoVal)
@@ -547,6 +602,9 @@ fun CameraScreen(
           }
         }
         c2Ctrl.setCaptureRequestOptions(builder.build())
+      }
+      if (expState.isExposureCompensationSupported && !isAeOff) {
+        cam.cameraControl.setExposureCompensationIndex(proState.evIndex.coerceIn(evMinIndex, evMaxIndex))
       }
     }
   }
@@ -582,19 +640,6 @@ fun CameraScreen(
       previewView.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
     } else {
       previewView.setLayerType(View.LAYER_TYPE_NONE, null)
-    }
-  }
-
-  // Apply EV compensation to camera hardware whenever changed or camera bound
-  LaunchedEffect(cameraRef, settings.evIndex) {
-    val cam = cameraRef ?: return@LaunchedEffect
-    val state = cam.cameraInfo.exposureState
-    if (state.isExposureCompensationSupported) {
-      evMinIndex = state.exposureCompensationRange.lower
-      evMaxIndex = state.exposureCompensationRange.upper
-      evStepSize = state.exposureCompensationStep.toFloat()
-      val clamped = settings.evIndex.coerceIn(evMinIndex, evMaxIndex)
-      cam.cameraControl.setExposureCompensationIndex(clamped)
     }
   }
 
@@ -758,6 +803,7 @@ fun CameraScreen(
     settings.aspectRatio,
     settings.videoQuality,
     settings.videoFps,
+    settings.videoStabilizationEnabled,
     settings.backPhotoResolutionKey,
     settings.frontPhotoResolutionKey,
     settings.qrScanEnabled,
@@ -827,9 +873,31 @@ fun CameraScreen(
           .build()
       }
 
-      val preview = Preview.Builder()
+      val previewBuilder = Preview.Builder()
         .setResolutionSelector(previewResSelector)
-        .build()
+      if (isVideoMode && settings.videoStabilizationEnabled) {
+        runCatching { previewBuilder.setPreviewStabilizationEnabled(true) }
+      }
+      Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(
+        object : CameraCaptureSession.CaptureCallback() {
+          override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult,
+          ) {
+            val now = System.currentTimeMillis()
+            if (now - lastMeterUpdateMs < 220L) return
+            lastMeterUpdateMs = now
+            val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
+            val expNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+            val fd = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
+            if (iso != null) meteredIso = iso
+            if (expNs != null) meteredShutterNs = expNs
+            if (fd != null) meteredFocusDiopters = fd
+          }
+        }
+      )
+      val preview = previewBuilder.build()
         .apply {
           surfaceProvider = previewView.surfaceProvider
         }
@@ -857,6 +925,9 @@ fun CameraScreen(
         null
       }
       val vcBuilder = VideoCapture.Builder(recorder).setTargetRotation(videoBindRotation)
+      if (settings.videoStabilizationEnabled) {
+        runCatching { vcBuilder.setVideoStabilizationEnabled(true) }
+      }
       if (targetFpsRange != null) {
         vcBuilder.setTargetFrameRate(targetFpsRange)
       }
@@ -994,7 +1065,10 @@ fun CameraScreen(
           evMinIndex = st.exposureCompensationRange.lower
           evMaxIndex = st.exposureCompensationRange.upper
           evStepSize = st.exposureCompensationStep.toFloat()
-          cam.cameraControl.setExposureCompensationIndex(settings.evIndex.coerceIn(evMinIndex, evMaxIndex))
+          val isAeOff = proState.iso != null || proState.shutterTimeNs != null
+          if (!isAeOff) {
+            cam.cameraControl.setExposureCompensationIndex(proState.evIndex.coerceIn(evMinIndex, evMaxIndex))
+          }
         }
       }
     }, ContextCompat.getMainExecutor(context))
@@ -1040,6 +1114,7 @@ fun CameraScreen(
           .align(Alignment.Center)
           .fillMaxWidth()
           .aspectRatio(effectiveViewfinderRatio)
+          .onSizeChanged { viewfinderSize = it }
           .clipToBounds()
           .then(
             if (isRecordingVideo) Modifier.border(2.5.dp, Color(0xFFEF4444))
@@ -1083,7 +1158,7 @@ fun CameraScreen(
                     focusLongPressJob?.cancel()
                     focusLongPressJob = scope.launch {
                       delay(500L)
-                      if (!didPinchInGesture && !latestIsVideo) {
+                      if (!didPinchInGesture) {
                         didLockInGesture = true
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         focusTapOffset = Offset(holdX, holdY)
@@ -1189,6 +1264,176 @@ fun CameraScreen(
               radius = (if (focusLocked) 4.dp else 2.8.dp).toPx(),
               center = pt,
             )
+          }
+
+          // Inline vertical EV/brightness drag slider beside the focus reticle
+          val isAeOff = proState.iso != null || proState.shutterTimeNs != null
+          if (!isAeOff && evMaxIndex > evMinIndex && viewfinderSize.width > 0 && viewfinderSize.height > 0) {
+            val density = LocalDensity.current
+            val latestProState by rememberUpdatedState(proState)
+            val latestEvMin by rememberUpdatedState(evMinIndex)
+            val latestEvMax by rememberUpdatedState(evMaxIndex)
+            val sliderW = 42.dp
+            val sliderH = 132.dp
+            val trackH = 104.dp
+            val knobSize = 20.dp
+            val labelH = 20.dp
+            val labelGap = 4.dp
+            val gap = 8.dp
+            val edgePad = 10.dp
+            val topSafe = if (focusLocked) 42.dp else 10.dp
+            val reticleHalfPx = with(density) { 34.dp.toPx() * s }
+            val sliderWPx = with(density) { sliderW.toPx() }
+            val sliderHPx = with(density) { sliderH.toPx() }
+            val travelHPx = with(density) { (trackH - knobSize).toPx() }.coerceAtLeast(1f)
+            val gapPx = with(density) { gap.toPx() }
+            val edgePadPx = with(density) { edgePad.toPx() }
+            val topSafePx = with(density) { topSafe.toPx() }
+
+            val rightX = pt.x + reticleHalfPx + gapPx
+            val rawX = if (rightX + sliderWPx <= viewfinderSize.width - edgePadPx) {
+              rightX
+            } else {
+              pt.x - reticleHalfPx - gapPx - sliderWPx
+            }
+            val maxX = (viewfinderSize.width - sliderWPx - edgePadPx).coerceAtLeast(edgePadPx)
+            val clampedX = rawX.coerceIn(edgePadPx, maxX)
+
+            val rawY = pt.y - with(density) { (labelH + labelGap + trackH / 2f).toPx() }
+            val maxY = (viewfinderSize.height - sliderHPx - edgePadPx).coerceAtLeast(topSafePx)
+            val clampedY = rawY.coerceIn(topSafePx, maxY)
+
+            val evRangeSpan = (evMaxIndex - evMinIndex).coerceAtLeast(1)
+            val fraction = ((proState.evIndex - evMinIndex).toFloat() / evRangeSpan).coerceIn(0f, 1f)
+            val zeroFraction = ((0 - evMinIndex).toFloat() / evRangeSpan).coerceIn(0f, 1f)
+            val evDisplayVal = proState.evIndex * evStepSize
+            val showReadout = isDraggingEvSlider || proState.evIndex != 0
+            val sliderEnabled = !latestIsEvLocked
+            var dragEvFloat by remember { mutableFloatStateOf(proState.evIndex.toFloat()) }
+
+            Column(
+              modifier = Modifier
+                .offset { IntOffset(clampedX.roundToInt(), clampedY.roundToInt()) }
+                .width(sliderW)
+                .height(sliderH)
+                .graphicsLayer { alpha = a * (if (sliderEnabled) 1f else 0.45f) }
+                .pointerInput(pt, sliderEnabled) {
+                  if (!sliderEnabled) return@pointerInput
+                  detectVerticalDragGestures(
+                    onDragStart = {
+                      dragEvFloat = latestProState.evIndex.toFloat()
+                      isDraggingEvSlider = true
+                    },
+                    onDragEnd = { isDraggingEvSlider = false },
+                    onDragCancel = { isDraggingEvSlider = false },
+                    onVerticalDrag = { change, dragAmount ->
+                      change.consume()
+                      val span = (latestEvMax - latestEvMin).coerceAtLeast(1)
+                      dragEvFloat = (dragEvFloat - (dragAmount / travelHPx) * span)
+                        .coerceIn(latestEvMin.toFloat(), latestEvMax.toFloat())
+                      val nextEv = dragEvFloat.roundToInt().coerceIn(latestEvMin, latestEvMax)
+                      if (nextEv != latestProState.evIndex) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        proState = latestProState.copy(evIndex = nextEv)
+                      }
+                    },
+                  )
+                },
+              horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+              Box(
+                modifier = Modifier.height(labelH),
+                contentAlignment = Alignment.Center,
+              ) {
+                if (showReadout) {
+                  Box(
+                    modifier = Modifier
+                      .clip(RoundedCornerShape(8.dp))
+                      .background(Color.Black.copy(alpha = 0.62f))
+                      .padding(horizontal = 5.dp, vertical = 1.dp),
+                  ) {
+                    Text(
+                      text = String.format(Locale.US, "%+.1f", evDisplayVal),
+                      color = DeshantarAmberBright,
+                      fontSize = 9.5.sp,
+                      fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                    )
+                  }
+                }
+              }
+              Spacer(Modifier.height(labelGap))
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(trackH),
+                contentAlignment = Alignment.TopCenter,
+              ) {
+                val travelH = trackH - knobSize
+                val knobOffsetY = travelH * (1f - fraction)
+                Canvas(
+                  modifier = Modifier
+                    .fillMaxSize()
+                    .padding(vertical = knobSize / 2),
+                ) {
+                  val cx = size.width / 2f
+                  val trackW = 2.4.dp.toPx()
+                  val haloW = 4.2.dp.toPx()
+                  // Subtle dark halo for contrast on bright backgrounds
+                  drawLine(
+                    color = Color.Black.copy(alpha = 0.38f),
+                    start = Offset(cx, 0f),
+                    end = Offset(cx, size.height),
+                    strokeWidth = haloW,
+                    cap = StrokeCap.Round,
+                  )
+                  // Base track
+                  drawLine(
+                    color = Color.White.copy(alpha = 0.35f),
+                    start = Offset(cx, 0f),
+                    end = Offset(cx, size.height),
+                    strokeWidth = trackW,
+                    cap = StrokeCap.Round,
+                  )
+                  // Active amber segment from 0 EV to current EV
+                  val zeroY = size.height * (1f - zeroFraction)
+                  val currY = size.height * (1f - fraction)
+                  if (abs(currY - zeroY) > 1f) {
+                    drawLine(
+                      color = reticleColor,
+                      start = Offset(cx, zeroY),
+                      end = Offset(cx, currY),
+                      strokeWidth = trackW,
+                      cap = StrokeCap.Round,
+                    )
+                  }
+                  // Neutral 0 EV tick
+                  drawLine(
+                    color = Color.White.copy(alpha = 0.72f),
+                    start = Offset(cx - 4.dp.toPx(), zeroY),
+                    end = Offset(cx + 4.dp.toPx(), zeroY),
+                    strokeWidth = 1.4.dp.toPx(),
+                    cap = StrokeCap.Round,
+                  )
+                }
+                Box(
+                  modifier = Modifier
+                    .offset(y = knobOffsetY)
+                    .size(knobSize)
+                    .clip(CircleShape)
+                    .background(Color(0xD90E151D))
+                    .border(1.4.dp, reticleColor, CircleShape),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Brightness6,
+                    contentDescription = "Exposure Brightness",
+                    tint = reticleColor,
+                    modifier = Modifier.size(13.dp),
+                  )
+                }
+              }
+            }
           }
         }
 
@@ -1319,292 +1564,306 @@ fun CameraScreen(
       }
     }
 
-    // Ultra-Clean 4-Icon Top Toolbar (Flash • Aspect • Timer • More ▾)
-    // Icons rotate smoothly with phone orientation; bar stays pinned cleanly at top!
+    // Ultra-Clean Floating Pill Top Toolbar (Flash • Aspect • Timer • Grid • More)
+    // Only icons/text rotate in place; capsule stays pinned cleanly at top!
     Column(
       modifier = Modifier
         .align(Alignment.TopCenter)
         .fillMaxWidth()
         .statusBarsPadding()
-        .background(Color(0xD90E151D))
-        .padding(horizontal = 12.dp, vertical = 6.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
+        .padding(top = 8.dp, start = 16.dp, end = 16.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+      Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = Color(0xB80E151D),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
       ) {
-        // 1. Flash (uniform 40dp circle — ONLY icon rotates!)
-        val flashLabel = when (flashMode) {
-          ImageCapture.FLASH_MODE_ON -> "Flash: On"
-          ImageCapture.FLASH_MODE_OFF -> "Flash: Off"
-          else -> "Flash: Auto"
-        }
-        Box(
-          modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(if (flashMode == ImageCapture.FLASH_MODE_ON) DeshantarAmber.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.14f))
-            .combinedClickable(
-              onClick = {
-                flashMode = when (flashMode) {
-                  ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
-                  ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
-                  else -> ImageCapture.FLASH_MODE_AUTO
-                }
+        Row(
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          // 1. Flash (bare icon — rotates in place)
+          val flashLabel = when (flashMode) {
+            ImageCapture.FLASH_MODE_ON -> "Flash: On"
+            ImageCapture.FLASH_MODE_OFF -> "Flash: Off"
+            else -> "Flash: Auto"
+          }
+          Box(
+            modifier = Modifier
+              .size(40.dp)
+              .clip(CircleShape)
+              .combinedClickable(
+                onClick = {
+                  flashMode = when (flashMode) {
+                    ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+                    ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
+                    else -> ImageCapture.FLASH_MODE_AUTO
+                  }
+                },
+                onLongClick = { showTooltip(flashLabel) },
+              ),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = when (flashMode) {
+                ImageCapture.FLASH_MODE_ON -> Icons.Default.FlashOn
+                ImageCapture.FLASH_MODE_OFF -> Icons.Default.FlashOff
+                else -> Icons.Default.FlashAuto
               },
-              onLongClick = { showTooltip(flashLabel) },
-            ),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = when (flashMode) {
-              ImageCapture.FLASH_MODE_ON -> Icons.Default.FlashOn
-              ImageCapture.FLASH_MODE_OFF -> Icons.Default.FlashOff
-              else -> Icons.Default.FlashAuto
-            },
-            contentDescription = flashLabel,
-            tint = if (flashMode == ImageCapture.FLASH_MODE_ON) DeshantarAmber else Color.White,
-            modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = uiRot },
-          )
-        }
-
-        // 2. Aspect Ratio (uniform 40dp circle — ONLY text rotates, never clips into status bar!)
-        val ratioOpen = activeTopMenu == "aspect"
-        Box(
-          modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(if (ratioOpen) DeshantarAmber else Color.White.copy(alpha = 0.14f))
-            .combinedClickable(
-              onClick = { activeTopMenu = if (ratioOpen) "" else "aspect" },
-              onLongClick = { showTooltip("Aspect Ratio (${settings.aspectRatio.label})") },
-            ),
-          contentAlignment = Alignment.Center,
-        ) {
-          Text(
-            text = settings.aspectRatio.label,
-            color = if (ratioOpen) Color(0xFF1A1000) else Color.White,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            modifier = Modifier.graphicsLayer { rotationZ = uiRot },
-          )
-        }
-
-        // 3. Timer (uniform 40dp circle — ONLY icon/label rotates!)
-        val timerOpen = activeTopMenu == "timer"
-        Box(
-          modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(
-              when {
-                timerOpen -> DeshantarAmber
-                settings.timerSeconds > 0 -> DeshantarAmber.copy(alpha = 0.24f)
-                else -> Color.White.copy(alpha = 0.14f)
-              }
+              contentDescription = flashLabel,
+              tint = when (flashMode) {
+                ImageCapture.FLASH_MODE_ON -> DeshantarAmberBright
+                ImageCapture.FLASH_MODE_OFF -> Color.White.copy(alpha = 0.6f)
+                else -> Color.White
+              },
+              modifier = Modifier.size(21.dp).graphicsLayer { rotationZ = uiRot },
             )
-            .combinedClickable(
-              onClick = { activeTopMenu = if (timerOpen) "" else "timer" },
-              onLongClick = { showTooltip("Shutter Timer") },
-            ),
-          contentAlignment = Alignment.Center,
-        ) {
-          if (settings.timerSeconds > 0) {
+          }
+
+          // 2. Aspect Ratio (bare label — rotates in place)
+          val ratioOpen = activeTopMenu == "aspect"
+          Box(
+            modifier = Modifier
+              .size(40.dp)
+              .clip(CircleShape)
+              .combinedClickable(
+                onClick = { activeTopMenu = if (ratioOpen) "" else "aspect" },
+                onLongClick = { showTooltip("Aspect Ratio (${settings.aspectRatio.label})") },
+              ),
+            contentAlignment = Alignment.Center,
+          ) {
             Text(
-              "${settings.timerSeconds}s",
-              color = if (timerOpen) Color(0xFF1A1000) else DeshantarAmberBright,
-              fontSize = 12.sp,
+              text = settings.aspectRatio.label,
+              color = if (ratioOpen) DeshantarAmberBright else Color.White,
+              fontSize = 11.5.sp,
               fontWeight = FontWeight.Bold,
+              maxLines = 1,
               modifier = Modifier.graphicsLayer { rotationZ = uiRot },
             )
-          } else {
+          }
+
+          // 3. Timer (bare icon/seconds — rotates in place)
+          val timerOpen = activeTopMenu == "timer"
+          val timerActive = settings.timerSeconds > 0
+          Box(
+            modifier = Modifier
+              .size(40.dp)
+              .clip(CircleShape)
+              .combinedClickable(
+                onClick = { activeTopMenu = if (timerOpen) "" else "timer" },
+                onLongClick = { showTooltip("Shutter Timer") },
+              ),
+            contentAlignment = Alignment.Center,
+          ) {
+            if (timerActive) {
+              Text(
+                "${settings.timerSeconds}s",
+                color = DeshantarAmberBright,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.graphicsLayer { rotationZ = uiRot },
+              )
+            } else {
+              Icon(
+                Icons.Default.Timer,
+                contentDescription = "Timer",
+                tint = if (timerOpen) DeshantarAmberBright else Color.White,
+                modifier = Modifier.size(21.dp).graphicsLayer { rotationZ = uiRot },
+              )
+            }
+          }
+
+          // 4. Grid (direct toggle: Off -> 3x3 -> 4x4)
+          val gridOn = settings.gridMode != GridMode.NONE
+          Box(
+            modifier = Modifier
+              .size(40.dp)
+              .clip(CircleShape)
+              .combinedClickable(
+                onClick = {
+                  val vals = GridMode.entries
+                  val next = vals[(vals.indexOf(settings.gridMode) + 1) % vals.size]
+                  viewModel.updateSettings { it.copy(gridMode = next) }
+                },
+                onLongClick = { showTooltip("Grid: ${settings.gridMode.label}") },
+              ),
+            contentAlignment = Alignment.Center,
+          ) {
             Icon(
-              Icons.Default.Timer,
-              contentDescription = "Timer",
-              tint = if (timerOpen) Color(0xFF1A1000) else Color.White,
+              imageVector = Icons.Default.GridOn,
+              contentDescription = "Grid",
+              tint = if (gridOn) DeshantarAmberBright else Color.White.copy(alpha = 0.85f),
+              modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = uiRot },
+            )
+          }
+
+          // 5. More / Settings (FX Filters, QR Scanner & Settings)
+          val moreOpen = activeTopMenu == "more" || activeTopMenu == "fx"
+          val hasMoreActive = settings.qrScanEnabled || settings.activeFilter != CameraFilter.NORMAL
+          Box(
+            modifier = Modifier
+              .size(40.dp)
+              .clip(CircleShape)
+              .combinedClickable(
+                onClick = { activeTopMenu = if (moreOpen) "" else "more" },
+                onLongClick = { showTooltip("FX Filters, QR & Settings") },
+              ),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Default.Settings,
+              contentDescription = "More tools & Settings",
+              tint = if (moreOpen || hasMoreActive) DeshantarAmberBright else Color.White,
               modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = uiRot },
             )
           }
         }
-
-        // 4. More (uniform 40dp circle — ONLY arrow rotates!)
-        val moreOpen = activeTopMenu == "more" || activeTopMenu == "fx"
-        val hasMoreActive = settings.gridMode != GridMode.NONE || settings.qrScanEnabled || settings.activeFilter != CameraFilter.NORMAL
-        Box(
-          modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(
-              when {
-                moreOpen -> DeshantarAmber
-                hasMoreActive -> DeshantarAmber.copy(alpha = 0.22f)
-                else -> Color.White.copy(alpha = 0.14f)
-              }
-            )
-            .combinedClickable(
-              onClick = { activeTopMenu = if (moreOpen) "" else "more" },
-              onLongClick = { showTooltip("Grid, FX Filters, QR & Settings") },
-            ),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.Default.ArrowDropDown,
-            contentDescription = "More tools",
-            tint = if (moreOpen) Color(0xFF1A1000) else if (hasMoreActive) DeshantarAmberBright else Color.White,
-            modifier = Modifier.size(24.dp).graphicsLayer { rotationZ = uiRot + if (moreOpen) 180f else 0f },
-          )
-        }
       }
 
-      // Drop-down horizontal pill bar for Aspect Ratio
+      // Drop-down floating capsule for Aspect Ratio
       if (activeTopMenu == "aspect") {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
-          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        Surface(
+          shape = RoundedCornerShape(22.dp),
+          color = Color(0xD90E151D),
+          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
         ) {
-          CameraAspectRatio.entries.forEach { ar ->
-            val selected = settings.aspectRatio == ar
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (selected) DeshantarAmber else Color.White.copy(alpha = 0.12f))
-                .clickable {
-                  activeTopMenu = ""
-                  viewModel.updateSettings { cur ->
-                    fun matchesRatio(key: String): Boolean {
-                      val sz = CameraCapabilitiesHelper.parseResolutionKey(key) ?: return true
-                      val r = sz.width.toFloat() / sz.height.toFloat().coerceAtLeast(1f)
-                      return when (ar) {
-                        CameraAspectRatio.RATIO_16_9 -> abs(r - 16f / 9f) < 0.08f
-                        CameraAspectRatio.RATIO_4_3 -> abs(r - 4f / 3f) < 0.08f
-                        CameraAspectRatio.RATIO_1_1 -> abs(r - 1f) < 0.06f || abs(r - 4f / 3f) < 0.08f
+          Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+          ) {
+            CameraAspectRatio.entries.forEach { ar ->
+              val selected = settings.aspectRatio == ar
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(16.dp))
+                  .background(if (selected) DeshantarAmber else Color.Transparent)
+                  .clickable {
+                    activeTopMenu = ""
+                    viewModel.updateSettings { cur ->
+                      fun matchesRatio(key: String): Boolean {
+                        val sz = CameraCapabilitiesHelper.parseResolutionKey(key) ?: return true
+                        val r = sz.width.toFloat() / sz.height.toFloat().coerceAtLeast(1f)
+                        return when (ar) {
+                          CameraAspectRatio.RATIO_16_9 -> abs(r - 16f / 9f) < 0.08f
+                          CameraAspectRatio.RATIO_4_3 -> abs(r - 4f / 3f) < 0.08f
+                          CameraAspectRatio.RATIO_1_1 -> abs(r - 1f) < 0.06f || abs(r - 4f / 3f) < 0.08f
+                        }
                       }
+                      cur.copy(
+                        aspectRatio = ar,
+                        backPhotoResolutionKey = if (matchesRatio(cur.backPhotoResolutionKey)) cur.backPhotoResolutionKey else "AUTO",
+                        frontPhotoResolutionKey = if (matchesRatio(cur.frontPhotoResolutionKey)) cur.frontPhotoResolutionKey else "AUTO",
+                      )
                     }
-                    cur.copy(
-                      aspectRatio = ar,
-                      backPhotoResolutionKey = if (matchesRatio(cur.backPhotoResolutionKey)) cur.backPhotoResolutionKey else "AUTO",
-                      frontPhotoResolutionKey = if (matchesRatio(cur.frontPhotoResolutionKey)) cur.frontPhotoResolutionKey else "AUTO",
-                    )
                   }
-                }
-                .padding(horizontal = 18.dp, vertical = 6.dp),
-            ) {
-              Text(
-                text = ar.label,
-                color = if (selected) Color(0xFF1A1000) else Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-              )
+                  .padding(horizontal = 16.dp, vertical = 6.dp),
+              ) {
+                Text(
+                  text = ar.label,
+                  color = if (selected) Color(0xFF1A1000) else Color.White,
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.Bold,
+                )
+              }
             }
           }
         }
       }
 
-      // Drop-down horizontal pill bar for Timer
+      // Drop-down floating capsule for Timer
       if (activeTopMenu == "timer") {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
-          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        Surface(
+          shape = RoundedCornerShape(22.dp),
+          color = Color(0xD90E151D),
+          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
         ) {
-          listOf(0, 3, 5, 10).forEach { sec ->
-            val selected = settings.timerSeconds == sec
+          Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+          ) {
+            listOf(0, 3, 5, 10).forEach { sec ->
+              val selected = settings.timerSeconds == sec
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(16.dp))
+                  .background(if (selected) DeshantarAmber else Color.Transparent)
+                  .clickable {
+                    activeTopMenu = ""
+                    viewModel.updateSettings { it.copy(timerSeconds = sec) }
+                  }
+                  .padding(horizontal = 14.dp, vertical = 6.dp),
+              ) {
+                Text(
+                  text = if (sec == 0) "Off" else "${sec}s",
+                  color = if (selected) Color(0xFF1A1000) else Color.White,
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.Bold,
+                )
+              }
+            }
+          }
+        }
+      }
+
+      // Drop-down floating capsule for More (FX • QR • Settings)
+      if (activeTopMenu == "more") {
+        Surface(
+          shape = RoundedCornerShape(22.dp),
+          color = Color(0xD90E151D),
+          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            val fxOn = settings.activeFilter != CameraFilter.NORMAL
             Box(
               modifier = Modifier
                 .clip(RoundedCornerShape(16.dp))
-                .background(if (selected) DeshantarAmber else Color.White.copy(alpha = 0.12f))
-                .clickable {
-                  activeTopMenu = ""
-                  viewModel.updateSettings { it.copy(timerSeconds = sec) }
-                }
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .background(if (fxOn) DeshantarAmber else Color.White.copy(alpha = 0.10f))
+                .clickable { activeTopMenu = "fx" }
+                .padding(horizontal = 14.dp, vertical = 6.dp),
             ) {
               Text(
-                text = if (sec == 0) "Off" else "${sec}s",
-                color = if (selected) Color(0xFF1A1000) else Color.White,
-                fontSize = 12.sp,
+                if (fxOn) settings.activeFilter.label else "FX Filters",
+                color = if (fxOn) Color(0xFF1A1000) else Color.White,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
               )
             }
-          }
-        }
-      }
 
-      // Drop-down horizontal pill bar for More (Grid • FX • QR • Settings)
-      if (activeTopMenu == "more") {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
-          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          val gridOn = settings.gridMode != GridMode.NONE
-          Row(
-            modifier = Modifier
-              .clip(RoundedCornerShape(16.dp))
-              .background(if (gridOn) DeshantarAmber else Color.White.copy(alpha = 0.12f))
-              .clickable {
-                val vals = GridMode.entries
-                val next = vals[(vals.indexOf(settings.gridMode) + 1) % vals.size]
-                viewModel.updateSettings { it.copy(gridMode = next) }
-              }
-              .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Icon(Icons.Default.GridOn, contentDescription = null, tint = if (gridOn) Color(0xFF1A1000) else Color.White, modifier = Modifier.size(16.dp))
-            Text(
-              if (gridOn) settings.gridMode.label else "Grid",
-              color = if (gridOn) Color(0xFF1A1000) else Color.White,
-              fontSize = 11.sp,
-              fontWeight = FontWeight.Bold,
-            )
-          }
+            Row(
+              modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (settings.qrScanEnabled) DeshantarAmber else Color.White.copy(alpha = 0.10f))
+                .clickable { viewModel.updateSettings { it.copy(qrScanEnabled = !it.qrScanEnabled) } }
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = if (settings.qrScanEnabled) Color(0xFF1A1000) else Color.White, modifier = Modifier.size(15.dp))
+              Text("QR", color = if (settings.qrScanEnabled) Color(0xFF1A1000) else Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+            }
 
-          val fxOn = settings.activeFilter != CameraFilter.NORMAL
-          Box(
-            modifier = Modifier
-              .clip(RoundedCornerShape(16.dp))
-              .background(if (fxOn) DeshantarAmber else Color.White.copy(alpha = 0.12f))
-              .clickable { activeTopMenu = "fx" }
-              .padding(horizontal = 12.dp, vertical = 6.dp),
-          ) {
-            Text(
-              if (fxOn) settings.activeFilter.label else "FX",
-              color = if (fxOn) Color(0xFF1A1000) else Color.White,
-              fontSize = 11.sp,
-              fontWeight = FontWeight.Bold,
-            )
-          }
-
-          Row(
-            modifier = Modifier
-              .clip(RoundedCornerShape(16.dp))
-              .background(if (settings.qrScanEnabled) DeshantarAmber else Color.White.copy(alpha = 0.12f))
-              .clickable { viewModel.updateSettings { it.copy(qrScanEnabled = !it.qrScanEnabled) } }
-              .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = if (settings.qrScanEnabled) Color(0xFF1A1000) else Color.White, modifier = Modifier.size(16.dp))
-            Text("QR", color = if (settings.qrScanEnabled) Color(0xFF1A1000) else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-          }
-
-          Row(
-            modifier = Modifier
-              .clip(RoundedCornerShape(16.dp))
-              .background(Color.White.copy(alpha = 0.12f))
-              .clickable {
-                activeTopMenu = ""
-                onOpenSettings()
-              }
-              .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Icon(Icons.Default.Settings, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-            Text("Settings", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Row(
+              modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color.White.copy(alpha = 0.10f))
+                .clickable {
+                  activeTopMenu = ""
+                  onOpenSettings()
+                }
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(Icons.Default.Settings, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+              Text("Settings", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+            }
           }
         }
       }
@@ -1648,7 +1907,7 @@ fun CameraScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              val evVal = settings.evIndex * evStepSize
+              val evVal = proState.evIndex * evStepSize
               Text(
                 text = String.format(Locale.US, "Exposure (EV): %+.1f", evVal),
                 color = Color.White,
@@ -1657,6 +1916,9 @@ fun CameraScreen(
               )
               Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = {
+                  if (!settings.isEvLocked) {
+                    proState = proState.copy(evIndex = 0)
+                  }
                   viewModel.updateSettings {
                     it.copy(
                       evIndex = if (it.isEvLocked) it.evIndex else 0,
@@ -1684,10 +1946,11 @@ fun CameraScreen(
               }
             }
             Slider(
-              value = settings.evIndex.toFloat(),
+              value = proState.evIndex.toFloat(),
               enabled = !settings.isEvLocked,
               onValueChange = { v ->
-                viewModel.updateSettings { it.copy(evIndex = v.toInt()) }
+                val nextEv = v.toInt().coerceIn(evMinIndex, evMaxIndex)
+                proState = proState.copy(evIndex = nextEv)
               },
               valueRange = evMinIndex.toFloat()..evMaxIndex.toFloat().coerceAtLeast(evMinIndex + 1f),
               modifier = Modifier.height(24.dp),
@@ -1733,7 +1996,7 @@ fun CameraScreen(
         }
       }
 
-      // Live Recording Timer Badge
+      // Live Recording Timer Badge — use rotateLayout so landscape rotation reserves proper height
       if (isRecordingVideo) {
         val mins = recordingSeconds / 60
         val secs = recordingSeconds % 60
@@ -1742,24 +2005,25 @@ fun CameraScreen(
           modifier = Modifier
             .align(Alignment.CenterHorizontally)
             .padding(vertical = 4.dp)
-            .graphicsLayer { rotationZ = uiRot }
+            .rotateLayout(targetUiRotationDeg)
             .clip(RoundedCornerShape(16.dp))
             .background(if (isRecordingPaused) Color(0xFFD97706) else Color(0xFFDC2626))
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = 11.dp, vertical = 4.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-          Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color.White))
+          Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(Color.White))
           Text(
             text = if (isRecordingPaused) "PAUSED $formattedTime" else "REC $formattedTime",
             color = Color.White,
             fontWeight = FontWeight.Bold,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
+            maxLines = 1,
           )
         }
       }
 
-      // Long-press Tooltip Banner
+      // Long-press Tooltip Banner — use rotateLayout so landscape rotation never overlaps top toolbar
       if (tooltipLabel != null) {
         Surface(
           color = Color(0xFF0F172A).copy(alpha = 0.96f),
@@ -1767,14 +2031,15 @@ fun CameraScreen(
           modifier = Modifier
             .align(Alignment.CenterHorizontally)
             .padding(vertical = 4.dp)
-            .border(1.5.dp, Color(0xFF38BDF8), RoundedCornerShape(14.dp))
-            .graphicsLayer { rotationZ = uiRot },
+            .rotateLayout(targetUiRotationDeg)
+            .border(1.5.dp, Color(0xFF38BDF8), RoundedCornerShape(14.dp)),
         ) {
           Text(
             text = tooltipLabel ?: "",
             color = Color.White,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
           )
         }
@@ -1787,6 +2052,63 @@ fun CameraScreen(
           fontSize = 11.sp,
           modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
+      }
+
+      // GPS Accuracy Gate & compact GNSS telemetry status chips
+      val poorGps = liveLoc.hasFix && liveLoc.accuracyMeters > 20f
+      val hasGnssChips = liveLoc.satellitesUsed > 0 || liveLoc.satellitesInView > 0 || liveLoc.speedMps > 0.5f || liveLoc.hasBearing
+      if (poorGps || hasGnssChips) {
+        Row(
+          modifier = Modifier
+            .align(Alignment.CenterHorizontally)
+            .padding(vertical = 2.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          if (poorGps) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = Color(0xCC7F1D1D),
+              border = BorderStroke(1.dp, Color(0xFFF87171).copy(alpha = 0.6f)),
+            ) {
+              Text(
+                text = "⚠ Weak GPS (±${liveLoc.accuracyMeters.toInt()}m)",
+                color = Color(0xFFFECACA),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+              )
+            }
+          }
+          if (hasGnssChips) {
+            val parts = buildList {
+              if (liveLoc.satellitesUsed > 0 || liveLoc.satellitesInView > 0) {
+                add("🛰 ${liveLoc.satellitesUsed}/${liveLoc.satellitesInView}")
+              }
+              if (liveLoc.speedMps > 0.5f) {
+                add(String.format(Locale.US, "%.1f km/h", liveLoc.speedMps * 3.6f))
+              }
+              if (liveLoc.hasBearing) {
+                add("${liveLoc.bearingDeg.toInt()}°")
+              }
+            }
+            if (parts.isNotEmpty()) {
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xA60E151D),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+              ) {
+                Text(
+                  text = parts.joinToString(" • "),
+                  color = Color.White.copy(alpha = 0.9f),
+                  fontSize = 10.sp,
+                  fontWeight = FontWeight.Medium,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+              }
+            }
+          }
+        }
       }
 
       // Portrait / 180° Top Stamp Position
@@ -1838,30 +2160,38 @@ fun CameraScreen(
       )
     }
 
-    // Bottom Stamp + Photon-style Pro Radial Dial + Shutter + Feature Bar
+    // Portrait / 180° Bottom Stamp Position — placed BEHIND the Pro/advanced controls overlay
+    if ((effectiveStep == 0 || effectiveStep == 180) && settings.stampConfig.position == StampPosition.BOTTOM) {
+      Box(
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .fillMaxWidth()
+          .navigationBarsPadding()
+          .padding(bottom = 196.dp)
+          .graphicsLayer { rotationZ = uiRot },
+      ) {
+        LiveStampOverlay(
+          config = settings.stampConfig,
+          resolvedLoc = resolvedLoc,
+          live = liveLoc,
+          weather = weather,
+          sensors = sensors,
+          mapBitmap = mapBmp,
+          isFrontCamera = isFrontCamera,
+          onClick = onOpenTemplates,
+        )
+      }
+    }
+
+    // Photon-style Pro Radial Dial + Shutter + Feature Bar (ALWAYS in front of the live stamp)
     Column(
       modifier = Modifier
         .align(Alignment.BottomCenter)
         .fillMaxWidth()
-        .background(Color(0xCC0E151D))
+        .background(Color(if (proExpanded || showZoomDial) 0xE80B1017 else 0xCC0E151D))
         .navigationBarsPadding()
         .padding(bottom = 8.dp),
     ) {
-      // Portrait / 180° Bottom Stamp Position
-      if ((effectiveStep == 0 || effectiveStep == 180) && settings.stampConfig.position == StampPosition.BOTTOM) {
-        Box(modifier = Modifier.graphicsLayer { rotationZ = uiRot }) {
-          LiveStampOverlay(
-            config = settings.stampConfig,
-            resolvedLoc = resolvedLoc,
-            live = liveLoc,
-            weather = weather,
-            sensors = sensors,
-            mapBitmap = mapBmp,
-            isFrontCamera = isFrontCamera,
-            onClick = onOpenTemplates,
-          )
-        }
-      }
 
       // Photon Camera-style Dual Semi-Circle Pro Wheel (up to 2 active rings at once!)
       ProRadialDialToolbar(
@@ -1893,10 +2223,10 @@ fun CameraScreen(
         evStepSize = evStepSize,
         onUpdateState = { next ->
           proState = next
-          if (next.evIndex != settings.evIndex) {
-            viewModel.updateSettings { it.copy(evIndex = next.evIndex) }
-          }
         },
+        meteredIso = meteredIso,
+        meteredShutterNs = meteredShutterNs,
+        meteredFocusDiopters = meteredFocusDiopters,
       )
 
       // Matching Half-Circle Zoom Dial (opens when tapping active zoom pill)

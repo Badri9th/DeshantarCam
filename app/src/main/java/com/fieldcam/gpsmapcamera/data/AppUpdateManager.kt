@@ -2,7 +2,9 @@ package com.fieldcam.gpsmapcamera.data
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -14,9 +16,11 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 @Serializable
 data class AppVersionManifest(
@@ -27,6 +31,7 @@ data class AppVersionManifest(
   val mandatory: Boolean = false,
   val publishedAt: String = "",
   val isPrerelease: Boolean = false,
+  val sha256: String = "",
 )
 
 data class UpdateCheckResult(
@@ -161,13 +166,84 @@ object AppUpdateManager {
     }
   }
 
+  fun computeFileSha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    FileInputStream(file).use { input ->
+      val buf = ByteArray(16 * 1024)
+      while (true) {
+        val read = input.read(buf)
+        if (read <= 0) break
+        digest.update(buf, 0, read)
+      }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+  }
+
+  fun verifyApkIntegrity(
+    context: Context,
+    apkFile: File,
+    expectedSha256: String = "",
+    minVersionCode: Int = 1,
+  ): Result<Unit> {
+    if (!apkFile.exists() || apkFile.length() < 1_000_000L) {
+      return Result.failure(IllegalStateException("Downloaded APK is incomplete or corrupted."))
+    }
+    val trimmedExpected = expectedSha256.trim().lowercase()
+    if (trimmedExpected.isNotEmpty()) {
+      val actual = runCatching { computeFileSha256(apkFile) }.getOrNull().orEmpty()
+      if (!actual.equals(trimmedExpected, ignoreCase = true)) {
+        return Result.failure(IllegalStateException("APK checksum mismatch (expected SHA-256 failed)."))
+      }
+    }
+    val pkgInfo = runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.packageManager.getPackageArchiveInfo(
+          apkFile.absolutePath,
+          PackageManager.PackageInfoFlags.of(0),
+        )
+      } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+      }
+    }.getOrNull() ?: return Result.failure(IllegalStateException("Downloaded file is not a valid Android APK."))
+
+    if (pkgInfo.packageName != context.packageName) {
+      return Result.failure(IllegalStateException("APK package name mismatch (${pkgInfo.packageName})."))
+    }
+    val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      pkgInfo.longVersionCode
+    } else {
+      @Suppress("DEPRECATION")
+      pkgInfo.versionCode.toLong()
+    }
+    if (archiveVersionCode < minVersionCode.toLong()) {
+      return Result.failure(IllegalStateException("Downloaded APK version is older than required."))
+    }
+    return Result.success(Unit)
+  }
+
+  fun cleanupStaleApks(context: Context, keepFile: File? = null) {
+    runCatching {
+      val updatesDir = File(context.cacheDir, "updates")
+      if (!updatesDir.exists()) return
+      updatesDir.listFiles()?.forEach { f ->
+        if (keepFile == null || f.absolutePath != keepFile.absolutePath) {
+          if (f.name.endsWith(".apk") || f.name.endsWith(".part")) f.delete()
+        }
+      }
+    }
+  }
+
   suspend fun downloadApk(
     context: Context,
     apkUrl: String,
+    expectedSha256: String = "",
+    minVersionCode: Int = 1,
     onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit,
   ): Result<File> = withContext(Dispatchers.IO) {
     runCatching {
       val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+      cleanupStaleApks(context)
       val targetFile = File(updatesDir, "DeshantarCam-update.apk")
       val tempFile = File(updatesDir, "DeshantarCam-update.apk.part")
       if (tempFile.exists()) tempFile.delete()
@@ -195,6 +271,10 @@ object AppUpdateManager {
               }
             }
           }
+        }
+        verifyApkIntegrity(context, tempFile, expectedSha256, minVersionCode).getOrElse { err ->
+          tempFile.delete()
+          throw err
         }
         if (targetFile.exists()) targetFile.delete()
         if (!tempFile.renameTo(targetFile)) {

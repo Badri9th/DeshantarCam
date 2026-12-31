@@ -1,5 +1,6 @@
 package com.fieldcam.gpsmapcamera
 
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -7,16 +8,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import org.osmdroid.config.Configuration
 import java.io.File
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import com.fieldcam.gpsmapcamera.model.MediaItem
-import com.fieldcam.gpsmapcamera.model.SavedLocation
+import androidx.navigation.navArgument
 import com.fieldcam.gpsmapcamera.ui.MainViewModel
 import com.fieldcam.gpsmapcamera.ui.screens.AddGpsStampScreen
 import com.fieldcam.gpsmapcamera.ui.screens.AddLocationScreen
@@ -48,15 +52,17 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     setContent {
       val settings by viewModel.settings.collectAsState()
-      var selectedMediaItem by remember { mutableStateOf<MediaItem?>(null) }
-      var editingSavedLocation by remember { mutableStateOf<SavedLocation?>(null) }
 
       GpsMapCameraTheme(themeMode = settings.themeMode, accentColor = settings.accentColor) {
         val navController = rememberNavController()
         NavHost(navController = navController, startDestination = "splash") {
           composable("splash") {
             SplashScreen(
+              showOnboarding = !settings.hasCompletedOnboarding,
               onSplashFinished = {
+                if (!settings.hasCompletedOnboarding) {
+                  viewModel.updateSettings { it.copy(hasCompletedOnboarding = true) }
+                }
                 navController.navigate("camera") {
                   popUpTo("splash") { inclusive = true }
                   launchSingleTop = true
@@ -104,44 +110,99 @@ class MainActivity : ComponentActivity() {
               viewModel = viewModel,
               onBack = { navController.popBackStack() },
               onAddManualLocation = {
-                editingSavedLocation = null
                 navController.navigate("add_location")
               },
               onEditManualLocation = { loc ->
-                editingSavedLocation = loc
-                navController.navigate("add_location")
+                navController.navigate("add_location?locationId=${Uri.encode(loc.id)}")
               },
             )
           }
-          composable("add_location") {
-            AddLocationScreen(
-              viewModel = viewModel,
-              existingLocation = editingSavedLocation,
-              onBack = {
-                editingSavedLocation = null
-                navController.popBackStack()
+          composable(
+            route = "add_location?locationId={locationId}",
+            arguments = listOf(
+              navArgument("locationId") {
+                type = NavType.StringType
+                nullable = true
+                defaultValue = null
               },
-            )
+            ),
+          ) { backStackEntry ->
+            val locationId = backStackEntry.arguments?.getString("locationId")
+            val savedLocations by viewModel.savedLocations.collectAsState()
+            val existingLocation = locationId?.let { id ->
+              savedLocations.firstOrNull { it.id == id }
+            }
+            if (locationId != null && existingLocation == null) {
+              LaunchedEffect(locationId) {
+                if (navController.currentBackStackEntry?.id == backStackEntry.id) {
+                  navController.popBackStack()
+                }
+              }
+            } else {
+              AddLocationScreen(
+                viewModel = viewModel,
+                existingLocation = existingLocation,
+                onBack = {
+                  if (navController.currentBackStackEntry?.id == backStackEntry.id) {
+                    navController.popBackStack()
+                  }
+                },
+              )
+            }
           }
           composable("gallery") {
             GalleryScreen(
               viewModel = viewModel,
               onBack = { navController.popBackStack() },
               onOpenViewer = { item ->
-                selectedMediaItem = item
-                navController.navigate("viewer")
+                navController.navigate("viewer?uri=${Uri.encode(item.uriString)}")
               },
               onOpenPhotoMap = { navController.navigate("photo_map") },
             )
           }
-          composable("viewer") {
-            val item = selectedMediaItem
-            if (item != null) {
-              MediaViewerScreen(
-                item = item,
-                viewModel = viewModel,
-                onBack = { navController.popBackStack() },
-              )
+          composable(
+            route = "viewer?uri={uri}",
+            arguments = listOf(
+              navArgument("uri") {
+                type = NavType.StringType
+                nullable = true
+                defaultValue = null
+              },
+            ),
+          ) { backStackEntry ->
+            val uriString = backStackEntry.arguments?.getString("uri")
+            val mediaItems by viewModel.mediaItems.collectAsState()
+            val mediaLoaded by viewModel.mediaLoaded.collectAsState()
+            val item = uriString?.let { target ->
+              mediaItems.firstOrNull { it.uriString == target }
+            }
+            when {
+              item != null -> {
+                MediaViewerScreen(
+                  item = item,
+                  viewModel = viewModel,
+                  onBack = {
+                    if (navController.currentBackStackEntry?.id == backStackEntry.id) {
+                      navController.popBackStack()
+                    }
+                  },
+                )
+              }
+              uriString == null || mediaLoaded -> {
+                LaunchedEffect(uriString, mediaLoaded) {
+                  if (navController.currentBackStackEntry?.id == backStackEntry.id) {
+                    navController.popBackStack()
+                  }
+                }
+              }
+              else -> {
+                LaunchedEffect(uriString) {
+                  viewModel.refreshMedia()
+                }
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                  CircularProgressIndicator()
+                }
+              }
             }
           }
           composable("photo_map") {
@@ -149,8 +210,7 @@ class MainActivity : ComponentActivity() {
               viewModel = viewModel,
               onBack = { navController.popBackStack() },
               onOpenViewer = { item ->
-                selectedMediaItem = item
-                navController.navigate("viewer")
+                navController.navigate("viewer?uri=${Uri.encode(item.uriString)}")
               },
             )
           }

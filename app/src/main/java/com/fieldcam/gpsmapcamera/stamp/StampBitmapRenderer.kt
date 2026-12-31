@@ -355,16 +355,39 @@ object StampBitmapRenderer {
     }
 
     if (config.showWatermark) {
+      val wmText = "DeshantarCam"
       val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(180, 220, 230, 240)
+        color = Color.argb(195, 232, 238, 245)
         textSize = 18f * scale
-        this.typeface = typeface
+        this.typeface = Typeface.create(typeface, Typeface.BOLD)
         textAlign = Paint.Align.RIGHT
       }
-      canvas.drawText("Captured by DeshantarCam", cardRect.right - padH, cardRect.bottom - 10f * scale, wmPaint)
+      val textRight = cardRect.right - padH
+      val textBaseline = cardRect.bottom - 10f * scale
+      canvas.drawText(wmText, textRight, textBaseline, wmPaint)
+      val appIcon = loadWatermarkAppIcon(context)
+      if (appIcon != null) {
+        val iconSize = 20f * scale
+        val gap = 6f * scale
+        val textW = wmPaint.measureText(wmText)
+        val iconLeft = textRight - textW - gap - iconSize
+        val iconTop = textBaseline - iconSize + 3.5f * scale
+        canvas.drawBitmap(appIcon, null, RectF(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize), null)
+      }
     }
 
     return outBmp
+  }
+
+  private var cachedWatermarkIcon: Bitmap? = null
+
+  private fun loadWatermarkAppIcon(context: Context): Bitmap? {
+    cachedWatermarkIcon?.takeIf { !it.isRecycled }?.let { return it }
+    return runCatching {
+      val decoded = BitmapFactory.decodeResource(context.resources, com.fieldcam.gpsmapcamera.R.drawable.ic_splash_logo)
+      cachedWatermarkIcon = decoded
+      decoded
+    }.getOrNull()
   }
 
   private fun loadLogoBitmap(context: Context, config: StampConfig): Bitmap? {

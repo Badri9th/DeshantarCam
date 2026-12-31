@@ -33,7 +33,7 @@ permissions:
 jobs:
   build-and-release:
     name: Build Signed APK & Publish Release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
@@ -187,11 +187,13 @@ jobs:
             cp app/build/outputs/apk/release/app-release.apk release-assets/DeshantarCam-release.apk
           fi
           python3 - "$APK_NAME" <<'PY'
-          import datetime, json, os, sys
+          import datetime, hashlib, json, os, sys
           apk_name = sys.argv[1]
           is_pre = os.environ["OUT_PRE"] == "true"
           vname = os.environ["OUT_VNAME"]
           repo = os.environ["OUT_REPO"]
+          with open(f"release-assets/{apk_name}", "rb") as af:
+              sha256 = hashlib.sha256(af.read()).hexdigest()
           with open("release_notes.md", "r", encoding="utf-8") as nf:
               notes = nf.read().strip()
           apk_url = (
@@ -207,6 +209,7 @@ jobs:
               "mandatory": False,
               "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
               "isPrerelease": is_pre,
+              "sha256": sha256,
           }
           filename = "version-beta.json" if is_pre else "version.json"
           with open(f"release-assets/{filename}", "w", encoding="utf-8") as f:

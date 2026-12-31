@@ -87,6 +87,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val _mediaItems = MutableStateFlow<List<MediaItem>>(emptyList())
   val mediaItems: StateFlow<List<MediaItem>> = _mediaItems.asStateFlow()
 
+  private val _mediaLoaded = MutableStateFlow(false)
+  val mediaLoaded: StateFlow<Boolean> = _mediaLoaded.asStateFlow()
+
   private val _lastCapturedUri = MutableStateFlow<Uri?>(null)
   val lastCapturedUri: StateFlow<Uri?> = _lastCapturedUri.asStateFlow()
 
@@ -151,6 +154,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       val list = MediaRepository.loadCapturedMedia(getApplication())
       _mediaItems.value = list
+      _mediaLoaded.value = true
       val latest = list.firstOrNull()
       if (latest != null) {
         _lastCapturedUri.value = Uri.parse(latest.uriString)
@@ -347,17 +351,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun exportBackupBytes(): ByteArray {
+  fun exportBackupBytes(
+    passphrase: String = "",
+    includeSettings: Boolean = true,
+  ): ByteArray {
     val payload = BackupPayload(
+      version = 2,
       locations = savedLocations.value,
       notes = notes.value,
+      settings = if (includeSettings) settings.value else null,
     )
-    return BackupCrypto.encrypt(payload)
+    return BackupCrypto.encrypt(payload, passphrase)
   }
 
-  fun importBackupBytes(bytes: ByteArray): String {
-    val payload = BackupCrypto.decrypt(bytes) ?: return "Invalid or corrupted .gmc backup file"
+  fun importBackupBytes(
+    bytes: ByteArray,
+    passphrase: String = "",
+    includeSettings: Boolean = true,
+  ): String {
+    val payload = BackupCrypto.decrypt(bytes, passphrase)
+      ?: return "Invalid passphrase or corrupted .gmc backup file"
     val (locsAdded, notesAdded) = settingsRepo.mergeBackup(payload.locations, payload.notes)
+    val importedSettings = payload.settings
+    if (includeSettings && importedSettings != null) {
+      val availableLocationIds = savedLocations.value.map { it.id }.toSet()
+      val availableProfileIds = importedSettings.projectProfiles.map { it.id }.toSet()
+      settingsRepo.updateSettings { cur ->
+        val validManualId = importedSettings.selectedManualLocationId
+          ?.takeIf { it in availableLocationIds }
+          ?: cur.selectedManualLocationId?.takeIf { it in availableLocationIds }
+        val validProfileId = importedSettings.activeProfileId
+          ?.takeIf { it in availableProfileIds }
+        importedSettings.copy(
+          activeFolderName = importedSettings.activeFolderName.ifBlank { cur.activeFolderName },
+          customFolders = importedSettings.customFolders.ifEmpty { cur.customFolders },
+          selectedManualLocationId = validManualId,
+          activeProfileId = validProfileId,
+        )
+      }
+      val showSound = settings.value.stampConfig.showSoundLevel
+      if (showSound) sensorManager.startSoundMeter() else sensorManager.stopSoundMeter()
+      return "Imported $locsAdded locations, $notesAdded notes, and app settings & profiles"
+    }
+    if (importedSettings != null) {
+      return "Imported $locsAdded locations and $notesAdded notes (settings skipped)"
+    }
     return "Imported $locsAdded locations and $notesAdded notes"
   }
 
@@ -505,7 +543,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val manifest = _updateState.value.availableUpdate ?: return
     if (_updateState.value.downloading) return
 
-    val existing = _updateState.value.downloadedApkPath?.let(::File)?.takeIf { it.exists() && it.length() > 1_000_000L }
+    val existing = _updateState.value.downloadedApkPath
+      ?.let(::File)
+      ?.takeIf { file ->
+        AppUpdateManager.verifyApkIntegrity(
+          context = getApplication(),
+          apkFile = file,
+          expectedSha256 = manifest.sha256,
+          minVersionCode = manifest.versionCode,
+        ).isSuccess
+      }
     if (existing != null) {
       onReadyToInstall(existing)
       return
@@ -517,12 +564,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         downloadProgress = 0,
         downloadedBytes = 0L,
         totalBytes = 0L,
+        downloadedApkPath = null,
         errorMessage = null,
         statusText = "Downloading v${manifest.versionName}…",
       )
       val res = AppUpdateManager.downloadApk(
         context = getApplication(),
         apkUrl = manifest.apkUrl,
+        expectedSha256 = manifest.sha256,
+        minVersionCode = manifest.versionCode,
       ) { pct, dlBytes, totalBytes ->
         _updateState.value = _updateState.value.copy(
           downloadProgress = pct,
@@ -535,15 +585,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           downloading = false,
           downloadProgress = 100,
           downloadedApkPath = file.absolutePath,
-          statusText = "Ready to install v${manifest.versionName}",
+          statusText = "Verified & ready to install v${manifest.versionName}",
           errorMessage = null,
         )
         onReadyToInstall(file)
       }.onFailure { err ->
         _updateState.value = _updateState.value.copy(
           downloading = false,
+          downloadedApkPath = null,
           errorMessage = err.message ?: "Download failed",
-          statusText = "Download failed",
+          statusText = "Download failed: ${err.message ?: "Try again or open in browser"}",
         )
       }
     }

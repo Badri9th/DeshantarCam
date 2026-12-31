@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
@@ -38,19 +39,21 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PrivacyTip
-import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Workspaces
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -122,6 +125,7 @@ private enum class SettingsSheet {
   NOTES,
   THEME,
   UPDATES,
+  WHATS_NEW,
   ABOUT,
 }
 
@@ -267,6 +271,9 @@ fun SettingsScreen(
 
       // UPDATES
       item {
+        val isCurrentBeta = BuildConfig.VERSION_NAME.contains("beta", ignoreCase = true) ||
+          BuildConfig.VERSION_NAME.contains("alpha", ignoreCase = true) ||
+          BuildConfig.VERSION_NAME.contains("rc", ignoreCase = true)
         SettingsCategorySection("Updates") {
           SettingsRow(
             icon = Icons.Default.SystemUpdate,
@@ -277,15 +284,12 @@ fun SettingsScreen(
             onClick = { activeSheet = SettingsSheet.UPDATES },
           )
           RowDivider()
-          SettingsToggleRow(
-            icon = Icons.Default.Science,
-            title = "Beta Updates",
-            subtitle = "Early access pre-releases",
-            checked = settings.includeBetaUpdates,
-            onCheckedChange = { enabled ->
-              viewModel.updateSettings { it.copy(includeBetaUpdates = enabled) }
-              viewModel.checkForUpdates(manual = true)
-            },
+          SettingsRow(
+            icon = Icons.Default.AutoAwesome,
+            title = "What's New",
+            value = "v${BuildConfig.VERSION_NAME}",
+            badge = if (isCurrentBeta) "BETA" else null,
+            onClick = { activeSheet = SettingsSheet.WHATS_NEW },
           )
         }
       }
@@ -444,6 +448,10 @@ fun SettingsScreen(
                   label = { Text(if (fps <= 0) "Auto" else "$fps FPS") },
                 )
               }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            SheetSwitchRow("Video Stabilization (EIS/OIS)", settings.videoStabilizationEnabled) { v ->
+              viewModel.updateSettings { it.copy(videoStabilizationEnabled = v) }
             }
           }
 
@@ -901,12 +909,62 @@ fun SettingsScreen(
                   Text(
                     when {
                       updateState.downloading -> "Downloading…"
+                      updateState.errorMessage != null -> "Retry"
                       updateState.downloadedApkPath != null -> "Install Now"
                       else -> "Download"
                     }
                   )
                 }
               }
+            }
+            if (pendingUpdate != null) {
+              OutlinedButton(
+                onClick = { runCatching { uriHandler.openUri(pendingUpdate.apkUrl) } },
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text("Open APK in Browser (Fallback)")
+              }
+            }
+          }
+
+          SettingsSheet.WHATS_NEW -> {
+            val isCurrentBeta = BuildConfig.VERSION_NAME.contains("beta", ignoreCase = true) ||
+              BuildConfig.VERSION_NAME.contains("alpha", ignoreCase = true) ||
+              BuildConfig.VERSION_NAME.contains("rc", ignoreCase = true)
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = "What's New in v${BuildConfig.VERSION_NAME}",
+                fontWeight = FontWeight.Bold,
+                fontSize = 19.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              if (isCurrentBeta) BetaBadge()
+            }
+            Text(
+              text = if (isCurrentBeta) {
+                "Beta pre-release changelog • Build ${BuildConfig.VERSION_CODE}"
+              } else {
+                "Stable release changelog • Build ${BuildConfig.VERSION_CODE}"
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val currentNotes = remember(pendingUpdate, isCurrentBeta) {
+              if (pendingUpdate != null && pendingUpdate.versionName == BuildConfig.VERSION_NAME && pendingUpdate.releaseNotes.isNotBlank()) {
+                pendingUpdate.releaseNotes
+              } else {
+                buildCurrentVersionNotes(BuildConfig.VERSION_NAME, isCurrentBeta)
+              }
+            }
+            ReleaseNotesCard(releaseNotes = currentNotes)
+            OutlinedButton(
+              onClick = { runCatching { uriHandler.openUri("https://github.com/Badri9th/DeshantarCam/releases") } },
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text("View All Releases on GitHub")
             }
           }
 
@@ -1075,6 +1133,80 @@ fun SettingsScreen(
               }
             }
 
+            Surface(
+              shape = RoundedCornerShape(16.dp),
+              color = MaterialTheme.colorScheme.surfaceContainer,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Favorite,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Text(
+                    text = "Support the Developer",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+                Text(
+                  text = "DeshantarCam is free and ad-free. If it helps your field work, consider buying me a chai or supporting on Ko-fi!",
+                  style = MaterialTheme.typography.bodySmall,
+                  lineHeight = 16.sp,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Button(
+                    onClick = { runCatching { uriHandler.openUri("https://buymeachai.ezee.li/badri9th") } },
+                    colors = ButtonDefaults.buttonColors(
+                      containerColor = Color(0xFFFFB74D),
+                      contentColor = Color(0xFF1A1000),
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Default.LocalCafe,
+                      contentDescription = null,
+                      modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Buy Me A Chai", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                  }
+                  Button(
+                    onClick = { runCatching { uriHandler.openUri("https://ko-fi.com/B3S02DB0H8") } },
+                    colors = ButtonDefaults.buttonColors(
+                      containerColor = Color(0xFF72A4F2),
+                      contentColor = Color(0xFF0A1426),
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Default.Favorite,
+                      contentDescription = null,
+                      modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Support on Ko-fi", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                  }
+                }
+              }
+            }
+
             OutlinedButton(
               onClick = { runCatching { uriHandler.openUri("https://github.com/Badri9th/DeshantarCam") } },
               modifier = Modifier.fillMaxWidth(),
@@ -1172,42 +1304,36 @@ private fun SettingsRow(
   }
 }
 
-@Composable
-private fun SettingsToggleRow(
-  icon: ImageVector,
-  title: String,
-  subtitle: String,
-  checked: Boolean,
-  onCheckedChange: (Boolean) -> Unit,
-) {
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .clickable { onCheckedChange(!checked) }
-      .padding(horizontal = 16.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(14.dp),
-  ) {
-    Surface(
-      shape = RoundedCornerShape(12.dp),
-      color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
-      modifier = Modifier.size(38.dp),
-    ) {
-      Box(contentAlignment = Alignment.Center) {
-        Icon(
-          imageVector = icon,
-          contentDescription = null,
-          tint = MaterialTheme.colorScheme.onPrimaryContainer,
-          modifier = Modifier.size(20.dp),
-        )
-      }
-    }
-    Column(modifier = Modifier.weight(1f)) {
-      Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
-      Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    Switch(checked = checked, onCheckedChange = onCheckedChange)
+private fun buildCurrentVersionNotes(versionName: String, isBeta: Boolean): String {
+  val header = if (isBeta) {
+    "> **Beta Pre-Release** — You are running DeshantarCam v$versionName. Toggle Beta Updates anytime inside **Settings → Updates → App Updates**."
+  } else {
+    "> **Stable Release** — DeshantarCam v$versionName includes all verified features, improvements, and bug fixes."
   }
+  return """
+$header
+
+### New Features
+- App icon badge added next to the DeshantarCam watermark on live & rendered GPS stamps.
+- Live auto-metered ISO, Shutter, and Focus readouts in Pro mode + Video Stabilization (EIS/OIS) toggle.
+- Active offline map region pre-downloader (zooms 14–16, 2,500-tile cache) in Map Data & Locations.
+- GPS accuracy warning gate (>20m) plus GNSS satellite count, speed, and bearing telemetry chips.
+- Dynamic ticking clock and preview frame scrubber for video GPS stamping.
+- One-time 3-card onboarding flow with theme-aware Splash Screen.
+- Floating pill top toolbar with bare rotating icons (Flash, Aspect Ratio, Timer, Grid, More/Settings).
+- What's New changelog viewer inside Settings for both beta and stable releases.
+- Support the Developer buttons in About (Buy Me A Chai & Ko-fi).
+
+### Improvements
+- Hardened in-app updater with SHA-256 checksum verification, APK package/version validation, stale APK cleanup, Retry, and Open in Browser fallback.
+- Live GPS stamp stays behind the Pro radial dial and zoom wheel overlay.
+- Removed duplicate Beta Updates toggle from main Settings screen (kept inside App Updates).
+- Upgraded KML/KMZ export schema, UTF-8 BOM CSV export, and `.gmc` v2 encrypted backups (`GMCB2`).
+
+### Bug Fixes
+- Unified EV control to a single source of truth (`proState.evIndex`) and reset Pro state on lens switch.
+- Properly recycled video overlay bitmaps and stabilized viewer/location route navigation.
+""".trimIndent()
 }
 
 @Composable
