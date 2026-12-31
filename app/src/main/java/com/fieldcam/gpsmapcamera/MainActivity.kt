@@ -58,7 +58,11 @@ class MainActivity : ComponentActivity() {
         NavHost(navController = navController, startDestination = "splash") {
           composable("splash") {
             SplashScreen(
+              showOnboarding = !settings.hasCompletedOnboarding,
               onSplashFinished = {
+                if (!settings.hasCompletedOnboarding) {
+                  viewModel.updateSettings { it.copy(hasCompletedOnboarding = true) }
+                }
                 navController.navigate("camera") {
                   popUpTo("splash") { inclusive = true }
                   launchSingleTop = true

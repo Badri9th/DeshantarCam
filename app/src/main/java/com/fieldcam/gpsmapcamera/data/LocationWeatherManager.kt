@@ -4,8 +4,11 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.location.Address
 import android.location.Geocoder
+import android.location.GnssStatus
 import android.location.Location
+import android.location.LocationManager
 import android.os.Build
+import android.os.Handler
 import android.os.Looper
 import com.fieldcam.gpsmapcamera.model.LiveLocationState
 import com.fieldcam.gpsmapcamera.model.WeatherState
@@ -55,6 +58,26 @@ class LocationWeatherManager(private val context: Context) {
     }
   }
 
+  private val sysLocationManager: LocationManager? =
+    context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+
+  private val gnssCallback: GnssStatus.Callback? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      object : GnssStatus.Callback() {
+        override fun onSatelliteStatusChanged(status: GnssStatus) {
+          var used = 0
+          val total = status.satelliteCount
+          for (i in 0 until total) {
+            if (status.usedInFix(i)) used++
+          }
+          _location.value = _location.value.copy(
+            satellitesUsed = used,
+            satellitesInView = total,
+          )
+        }
+      }
+    } else null
+
   @SuppressLint("MissingPermission")
   fun startTracking() {
     if (isTracking) return
@@ -68,12 +91,24 @@ class LocationWeatherManager(private val context: Context) {
     runCatching {
       fusedClient.requestLocationUpdates(req, callback, Looper.getMainLooper())
     }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      gnssCallback?.let { cb ->
+        runCatching {
+          sysLocationManager?.registerGnssStatusCallback(cb, Handler(Looper.getMainLooper()))
+        }
+      }
+    }
   }
 
   fun stopTracking() {
     if (!isTracking) return
     isTracking = false
     fusedClient.removeLocationUpdates(callback)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      gnssCallback?.let { cb ->
+        runCatching { sysLocationManager?.unregisterGnssStatusCallback(cb) }
+      }
+    }
   }
 
   @SuppressLint("MissingPermission")
@@ -101,6 +136,9 @@ class LocationWeatherManager(private val context: Context) {
       longitude = loc.longitude,
       altitudeMeters = loc.altitude,
       accuracyMeters = loc.accuracy,
+      speedMps = if (loc.hasSpeed()) loc.speed.coerceAtLeast(0f) else 0f,
+      bearingDeg = if (loc.hasBearing()) loc.bearing else _location.value.bearingDeg,
+      hasBearing = loc.hasBearing(),
       hasFix = true,
       isMockLocation = isMock,
     )

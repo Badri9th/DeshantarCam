@@ -192,6 +192,23 @@ object TelemetryFormatter {
   fun formatSound(sensors: SensorState): String =
     "${sensors.soundDb.toInt()} dB"
 
+  fun formatSatellites(live: LiveLocationState): String =
+    if (live.satellitesInView > 0) "${live.satellitesUsed}/${live.satellitesInView} sats" else "${live.satellitesUsed} sats"
+
+  fun formatSpeed(speedMps: Float, unit: WindUnit): String = when (unit) {
+    WindUnit.KMH -> "${df2.format(speedMps * 3.6)} km/h"
+    WindUnit.MPH -> "${df2.format(speedMps * 2.23694)} mph"
+    WindUnit.MS -> "${df2.format(speedMps)} m/s"
+    WindUnit.KNOTS -> "${df2.format(speedMps * 1.94384)} kt"
+  }
+
+  fun formatGpsBearing(deg: Float): String {
+    val norm = ((deg % 360f) + 360f) % 360f
+    val dirs = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+    val card = dirs[((norm + 22.5f) / 45f).toInt() % 8]
+    return "${norm.toInt()}° $card"
+  }
+
   fun buildQrPayload(loc: ResolvedStampLocation, timeMs: Long): String {
     val dt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(timeMs))
     return "https://maps.google.com/?q=${loc.latitude},${loc.longitude}\n${loc.fullAddress}\n$dt"
@@ -210,6 +227,9 @@ object TelemetryFormatter {
     if (config.showPressure) chips += "⏱ ${formatPressure(weather.pressureHpa, config.pressureUnit)}"
     if (config.showAltitude) chips += "⛰ ${formatAltitude(live.altitudeMeters, config.distanceUnit)}"
     if (config.showAccuracy && live.hasFix) chips += "🎯 ±${formatAccuracy(live.accuracyMeters, config.distanceUnit)}"
+    if (config.showSatellites && (live.satellitesUsed > 0 || live.satellitesInView > 0)) chips += "🛰 ${formatSatellites(live)}"
+    if (config.showSpeed && live.hasFix) chips += "🚀 ${formatSpeed(live.speedMps, config.windUnit)}"
+    if (config.showBearing && live.hasBearing) chips += "↗ ${formatGpsBearing(live.bearingDeg)}"
     if (config.showCompass) chips += "🧭 ${formatCompass(sensors)}"
     if (config.showAzimuth) chips += "📐 ${sensors.azimuthDeg.toInt()}°"
     if (config.showMagneticField) chips += "🧲 ${formatMagnetic(sensors)}"

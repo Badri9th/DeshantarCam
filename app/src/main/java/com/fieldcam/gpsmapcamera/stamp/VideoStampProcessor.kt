@@ -125,11 +125,14 @@ object VideoStampProcessor {
     live: LiveLocationState,
     weather: WeatherState,
     sensors: SensorState,
+    seekPositionMs: Long = 0L,
   ): Bitmap? = withContext(Dispatchers.IO) {
+    val safeSeekUs = seekPositionMs.coerceAtLeast(0L) * 1000L
     val frame = runCatching {
       val mmr = MediaMetadataRetriever()
       mmr.setDataSource(context, sourceUri)
-      val bmp = mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+      val bmp = mmr.getFrameAtTime(safeSeekUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        ?: mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
       mmr.release()
       bmp
     }.getOrNull() ?: return@withContext null
@@ -163,7 +166,7 @@ object VideoStampProcessor {
       sensors = sensors,
       mapThumb = mapThumb,
       isFrontCamera = false,
-      timestampMs = timestampMs,
+      timestampMs = timestampMs + seekPositionMs.coerceAtLeast(0L),
       targetHeight = base.height,
     )
 
@@ -203,7 +206,10 @@ object VideoStampProcessor {
       )
     } else null
 
-    val overlayBmp = withContext(Dispatchers.Default) {
+    var lastRenderedSec = -1L
+    var cachedOverlayBmp: Bitmap? = null
+
+    fun renderOverlayForSecond(secondOffset: Long): Bitmap {
       val stampBmp = StampBitmapRenderer.renderStampBitmap(
         context = context,
         targetWidth = uprightW,
@@ -214,7 +220,7 @@ object VideoStampProcessor {
         sensors = sensors,
         mapThumb = mapThumb,
         isFrontCamera = false,
-        timestampMs = timestampMs,
+        timestampMs = timestampMs + secondOffset * 1000L,
         targetHeight = uprightH,
       )
       val fullOverlay = Bitmap.createBitmap(uprightW, uprightH, Bitmap.Config.ARGB_8888)
@@ -226,7 +232,13 @@ object VideoStampProcessor {
       }
       canvas.drawBitmap(stampBmp, 0f, topY, null)
       stampBmp.recycle()
-      fullOverlay
+      return fullOverlay
+    }
+
+    // Pre-render t=0s frame off the main/GL thread
+    cachedOverlayBmp = withContext(Dispatchers.Default) {
+      lastRenderedSec = 0L
+      renderOverlayForSecond(0L)
     }
 
     val tempOutFile = File(context.cacheDir, "vid_stamp_${System.currentTimeMillis()}.mp4")
@@ -235,7 +247,32 @@ object VideoStampProcessor {
     val transcodeSuccess = try {
       withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { cont ->
-          val bitmapOverlay = BitmapOverlay.createStaticBitmapOverlay(overlayBmp)
+          val bitmapOverlay = object : BitmapOverlay() {
+            override fun getBitmap(presentationTimeUs: Long): Bitmap {
+              val sec = (presentationTimeUs / 1_000_000L).coerceAtLeast(0L)
+              val current = cachedOverlayBmp
+              if (current == null || current.isRecycled || sec != lastRenderedSec) {
+                val next = renderOverlayForSecond(sec)
+                lastRenderedSec = sec
+                cachedOverlayBmp = next
+                if (current != null && !current.isRecycled && current !== next) {
+                  // Recycle only when a new bitmap replaces the old one (after GL uploads texture).
+                  Handler(Looper.getMainLooper()).postDelayed({
+                    if (!current.isRecycled) current.recycle()
+                  }, 500L)
+                }
+                return next
+              }
+              return current
+            }
+
+            override fun release() {
+              super.release()
+              val old = cachedOverlayBmp
+              cachedOverlayBmp = null
+              if (old != null && !old.isRecycled) old.recycle()
+            }
+          }
           val overlayEffect = OverlayEffect(listOf(bitmapOverlay))
           val effects = Effects(emptyList(), listOf(overlayEffect))
           val editedItem = EditedMediaItem.Builder(Media3Item.fromUri(sourceUri))
@@ -283,7 +320,8 @@ object VideoStampProcessor {
         }
       }
     } finally {
-      if (!overlayBmp.isRecycled) overlayBmp.recycle()
+      cachedOverlayBmp?.let { if (!it.isRecycled) it.recycle() }
+      cachedOverlayBmp = null
     }
 
     if (!transcodeSuccess || !tempOutFile.exists() || tempOutFile.length() <= 0L) {

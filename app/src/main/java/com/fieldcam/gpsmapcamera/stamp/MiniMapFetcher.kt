@@ -80,14 +80,79 @@ object MiniMapFetcher {
     out
   }
 
+  private const val MAX_DISK_TILES = 2500
+  private const val TRIM_DISK_TILES = 2200
+
+  data class RegionDownloadResult(
+    val downloaded: Int,
+    val skipped: Int,
+    val failed: Int,
+  )
+
+  fun countCachedTiles(context: Context): Int {
+    val dir = File(context.filesDir, "offline_map_tiles")
+    return dir.listFiles()?.size ?: 0
+  }
+
+  suspend fun downloadRegionOffline(
+    context: Context,
+    lat: Double,
+    lng: Double,
+    style: MapStyle = MapStyle.NORMAL,
+    zooms: IntRange = 14..16,
+    radiusTiles: Int = 2,
+    onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+  ): RegionDownloadResult = withContext(Dispatchers.IO) {
+    if (lat == 0.0 && lng == 0.0) return@withContext RegionDownloadResult(0, 0, 0)
+    val cacheDir = File(context.filesDir, "offline_map_tiles").apply { mkdirs() }
+    val latRad = Math.toRadians(lat)
+    val queue = mutableListOf<Triple<Int, Int, Int>>()
+    for (z in zooms) {
+      val clampedZ = z.coerceIn(3, 18)
+      val n = 1 shl clampedZ
+      val cx = floor((lng + 180.0) / 360.0 * n).toInt().coerceIn(0, n - 1)
+      val cy = floor((1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n).toInt().coerceIn(0, n - 1)
+      val r = if (clampedZ <= 14) 1 else radiusTiles
+      for (dx in -r..r) {
+        for (dy in -r..r) {
+          val tx = (cx + dx).coerceIn(0, n - 1)
+          val ty = (cy + dy).coerceIn(0, n - 1)
+          queue += Triple(clampedZ, tx, ty)
+        }
+      }
+    }
+    val unique = queue.distinct()
+    var downloaded = 0
+    var skipped = 0
+    var failed = 0
+    unique.forEachIndexed { idx, (z, tx, ty) ->
+      val key = "${style.name}_${z}_${tx}_${ty}"
+      val file = File(cacheDir, "$key.png")
+      if (file.exists() && file.length() > 200L) {
+        skipped++
+      } else {
+        val bmp = downloadTile(style, z, tx, ty)
+        if (bmp != null) {
+          saveTileToDisk(file, cacheDir, bmp)
+          bmp.recycle()
+          downloaded++
+        } else {
+          failed++
+        }
+      }
+      onProgress(idx + 1, unique.size)
+    }
+    RegionDownloadResult(downloaded, skipped, failed)
+  }
+
   private fun saveTileToDisk(file: File, dir: File, bmp: Bitmap) {
     runCatching {
       FileOutputStream(file).use { out ->
         bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
       }
       val all = dir.listFiles() ?: return
-      if (all.size > 300) {
-        all.sortedBy { it.lastModified() }.take(all.size - 250).forEach { it.delete() }
+      if (all.size > MAX_DISK_TILES) {
+        all.sortedBy { it.lastModified() }.take(all.size - TRIM_DISK_TILES).forEach { it.delete() }
       }
     }
   }

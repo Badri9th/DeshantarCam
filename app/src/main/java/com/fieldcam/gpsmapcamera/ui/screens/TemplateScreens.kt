@@ -505,6 +505,9 @@ fun TemplateCustomizationScreen(
               CustomizeCard("Sensors & Telemetry") {
                 ToggleRow("Altitude", cfg.showAltitude) { v -> viewModel.updateStampConfig { it.copy(showAltitude = v) } }
                 ToggleRow("GPS Accuracy", cfg.showAccuracy) { v -> viewModel.updateStampConfig { it.copy(showAccuracy = v) } }
+                ToggleRow("GNSS Satellites", cfg.showSatellites) { v -> viewModel.updateStampConfig { it.copy(showSatellites = v) } }
+                ToggleRow("GPS Speed", cfg.showSpeed) { v -> viewModel.updateStampConfig { it.copy(showSpeed = v) } }
+                ToggleRow("GPS Bearing", cfg.showBearing) { v -> viewModel.updateStampConfig { it.copy(showBearing = v) } }
                 ToggleRow("Compass", cfg.showCompass) { v -> viewModel.updateStampConfig { it.copy(showCompass = v) } }
                 ToggleRow("Azimuth / Bearing", cfg.showAzimuth) { v -> viewModel.updateStampConfig { it.copy(showAzimuth = v) } }
                 ToggleRow("Magnetic Field (µT)", cfg.showMagneticField) { v -> viewModel.updateStampConfig { it.copy(showMagneticField = v) } }

@@ -543,7 +543,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val manifest = _updateState.value.availableUpdate ?: return
     if (_updateState.value.downloading) return
 
-    val existing = _updateState.value.downloadedApkPath?.let(::File)?.takeIf { it.exists() && it.length() > 1_000_000L }
+    val existing = _updateState.value.downloadedApkPath
+      ?.let(::File)
+      ?.takeIf { file ->
+        AppUpdateManager.verifyApkIntegrity(
+          context = getApplication(),
+          apkFile = file,
+          expectedSha256 = manifest.sha256,
+          minVersionCode = manifest.versionCode,
+        ).isSuccess
+      }
     if (existing != null) {
       onReadyToInstall(existing)
       return
@@ -555,12 +564,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         downloadProgress = 0,
         downloadedBytes = 0L,
         totalBytes = 0L,
+        downloadedApkPath = null,
         errorMessage = null,
         statusText = "Downloading v${manifest.versionName}…",
       )
       val res = AppUpdateManager.downloadApk(
         context = getApplication(),
         apkUrl = manifest.apkUrl,
+        expectedSha256 = manifest.sha256,
+        minVersionCode = manifest.versionCode,
       ) { pct, dlBytes, totalBytes ->
         _updateState.value = _updateState.value.copy(
           downloadProgress = pct,
@@ -573,15 +585,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           downloading = false,
           downloadProgress = 100,
           downloadedApkPath = file.absolutePath,
-          statusText = "Ready to install v${manifest.versionName}",
+          statusText = "Verified & ready to install v${manifest.versionName}",
           errorMessage = null,
         )
         onReadyToInstall(file)
       }.onFailure { err ->
         _updateState.value = _updateState.value.copy(
           downloading = false,
+          downloadedApkPath = null,
           errorMessage = err.message ?: "Download failed",
-          statusText = "Download failed",
+          statusText = "Download failed: ${err.message ?: "Try again or open in browser"}",
         )
       }
     }

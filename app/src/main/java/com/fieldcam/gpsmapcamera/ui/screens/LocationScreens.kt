@@ -41,6 +41,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -74,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.fieldcam.gpsmapcamera.data.CoordinateConverter
 import com.fieldcam.gpsmapcamera.model.SavedLocation
+import com.fieldcam.gpsmapcamera.stamp.MiniMapFetcher
 import com.fieldcam.gpsmapcamera.ui.MainViewModel
 import kotlinx.coroutines.launch
 import org.osmdroid.config.Configuration
@@ -110,6 +112,12 @@ fun LocationScreen(
   var importPassphrase by rememberSaveable { mutableStateOf("") }
   var importIncludeSettings by rememberSaveable { mutableStateOf(true) }
   var importPassphraseVisible by remember { mutableStateOf(false) }
+
+  val scope = rememberCoroutineScope()
+  var isDownloadingMap by remember { mutableStateOf(false) }
+  var mapDownloadProgress by remember { mutableIntStateOf(0) }
+  var mapDownloadTotal by remember { mutableIntStateOf(0) }
+  var cachedTileCount by remember { mutableIntStateOf(MiniMapFetcher.countCachedTiles(context)) }
 
   val exportLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -347,6 +355,73 @@ fun LocationScreen(
             },
             modifier = Modifier.fillMaxSize(),
           )
+        }
+      }
+
+      item {
+        val activeSaved = saved.firstOrNull { it.id == settings.selectedManualLocationId }
+        val dlLat = activeSaved?.latitude ?: live.latitude
+        val dlLng = activeSaved?.longitude ?: live.longitude
+        val hasTarget = dlLat != 0.0 || dlLng != 0.0
+        Card(modifier = Modifier.fillMaxWidth()) {
+          Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("Offline Map Cache", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(
+                  text = if (isDownloadingMap) {
+                    "Downloading tiles ($mapDownloadProgress / $mapDownloadTotal)…"
+                  } else {
+                    "$cachedTileCount tiles cached • Pre-fetch zooms 14–16"
+                  },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              FilledTonalButton(
+                enabled = hasTarget && !isDownloadingMap,
+                onClick = {
+                  isDownloadingMap = true
+                  mapDownloadProgress = 0
+                  mapDownloadTotal = 0
+                  scope.launch {
+                    val res = MiniMapFetcher.downloadRegionOffline(
+                      context = context,
+                      lat = dlLat,
+                      lng = dlLng,
+                      style = settings.stampConfig.mapStyle,
+                      zooms = 14..16,
+                      radiusTiles = 2,
+                    ) { done, total ->
+                      mapDownloadProgress = done
+                      mapDownloadTotal = total
+                    }
+                    isDownloadingMap = false
+                    cachedTileCount = MiniMapFetcher.countCachedTiles(context)
+                    message = "Offline map ready: ${res.downloaded} saved, ${res.skipped} cached" +
+                      if (res.failed > 0) ", ${res.failed} failed" else ""
+                  }
+                },
+              ) {
+                Icon(Icons.Default.Download, contentDescription = "Download area offline", modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (isDownloadingMap) "Saving…" else "Download Area")
+              }
+            }
+            if (isDownloadingMap && mapDownloadTotal > 0) {
+              LinearProgressIndicator(
+                progress = { (mapDownloadProgress.toFloat() / mapDownloadTotal).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
+          }
         }
       }
 

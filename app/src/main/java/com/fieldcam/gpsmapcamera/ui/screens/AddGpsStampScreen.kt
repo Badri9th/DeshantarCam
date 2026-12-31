@@ -174,6 +174,7 @@ fun AddGpsStampScreen(
   var isSaving by remember { mutableStateOf(false) }
   var saveProgressText by remember { mutableStateOf<String?>(null) }
   var videoTranscodePct by remember { mutableIntStateOf(0) }
+  var videoScrubMs by remember { mutableLongStateOf(0L) }
   var statusMsg by remember { mutableStateOf<String?>(null) }
 
   val multiMediaPicker = rememberLauncherForActivityResult(
@@ -196,6 +197,7 @@ fun AddGpsStampScreen(
       return@LaunchedEffect
     }
     isLoadingPreviewMeta = true
+    videoScrubMs = 0L
     mediaResolvedLoc = null
     val isVid = VideoStampProcessor.isVideoUri(context, uri)
     if (isVid) {
@@ -323,7 +325,7 @@ fun AddGpsStampScreen(
     initialValue = null,
     key1 = currentPreviewUri,
     key2 = activeStampConfig,
-    key3 = Triple(previewResolvedLoc, previewTimestampMs, weather),
+    key3 = Triple(previewResolvedLoc, previewTimestampMs, videoScrubMs / 500L),
   ) {
     val uri = currentPreviewUri ?: run {
       value = null
@@ -339,6 +341,7 @@ fun AddGpsStampScreen(
         live = liveLoc,
         weather = weather,
         sensors = sensors,
+        seekPositionMs = videoScrubMs,
       )
     } else {
       StampBitmapRenderer.renderGalleryStampPreview(
@@ -634,6 +637,36 @@ fun AddGpsStampScreen(
                   modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                 )
               }
+            }
+          }
+
+          // Preview frame scrubber for videos (with ticking stamp timestamp preview)
+          val videoDurMs = videoMeta?.durationMs ?: 0L
+          if (currentIsVideo && videoDurMs > 1000L) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = VideoStampProcessor.formatDuration(videoScrubMs),
+                color = Color.White.copy(alpha = 0.9f),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+              )
+              Slider(
+                value = videoScrubMs.toFloat().coerceIn(0f, videoDurMs.toFloat()),
+                onValueChange = { videoScrubMs = it.toLong().coerceIn(0L, videoDurMs) },
+                valueRange = 0f..videoDurMs.toFloat(),
+                modifier = Modifier.weight(1f).height(24.dp),
+              )
+              Text(
+                text = VideoStampProcessor.formatDuration(videoDurMs),
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = 10.sp,
+              )
             }
           }
 

@@ -27,12 +27,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fieldcam.gpsmapcamera.R
 import com.fieldcam.gpsmapcamera.data.CoordinateConverter
 import com.fieldcam.gpsmapcamera.model.LiveLocationState
 import com.fieldcam.gpsmapcamera.model.MapPosition
@@ -330,11 +332,22 @@ fun LiveStampOverlay(
 
           if (config.showWatermark) {
             Spacer(Modifier.height(1.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy((4f * scale).dp, Alignment.End),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Image(
+                painter = painterResource(id = R.drawable.ic_splash_logo),
+                contentDescription = "DeshantarCam icon",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size((11f * scale).dp),
+              )
               Text(
                 text = "DeshantarCam",
-                color = textColor.copy(alpha = 0.65f),
+                color = textColor.copy(alpha = 0.78f),
                 fontSize = stampSp(8f),
+                fontWeight = FontWeight.SemiBold,
                 fontFamily = fontFamily,
               )
             }
