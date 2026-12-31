@@ -357,17 +357,27 @@ object ReportGenerators {
     for (item in items) {
       val lat = item.latitude
       val lng = item.longitude
-      val hasCoords = lat != null && lng != null && (lat != 0.0 || lng != 0.0)
       val alt = readAltitudeMeters(context, item)
       val typeLabel = if (item.isVideo) "Video" else "Photo"
       val timestamp = isoFmt.format(Date(item.dateAddedSec * 1000L))
       val latStr = if (lat != null) String.format(Locale.US, "%.6f", lat) else ""
       val lngStr = if (lng != null) String.format(Locale.US, "%.6f", lng) else ""
       val altStr = alt?.let { String.format(Locale.US, "%.1f", it) } ?: ""
-      val utmStr = if (hasCoords) CoordinateConverter.toUtm(lat!!, lng!!) else ""
-      val mgrsStr = if (hasCoords) CoordinateConverter.toMgrs(lat!!, lng!!) else ""
-      val plusCodeStr = if (hasCoords) CoordinateConverter.encodePlusCode(lat!!, lng!!, full = true) else ""
-      val mapsUrl = if (hasCoords) String.format(Locale.US, "https://maps.google.com/?q=%.6f,%.6f", lat!!, lng!!) else ""
+      val utmStr: String
+      val mgrsStr: String
+      val plusCodeStr: String
+      val mapsUrl: String
+      if (lat != null && lng != null && (lat != 0.0 || lng != 0.0)) {
+        utmStr = CoordinateConverter.toUtm(lat, lng)
+        mgrsStr = CoordinateConverter.toMgrs(lat, lng)
+        plusCodeStr = CoordinateConverter.encodePlusCode(lat, lng, full = true)
+        mapsUrl = String.format(Locale.US, "https://maps.google.com/?q=%.6f,%.6f", lat, lng)
+      } else {
+        utmStr = ""
+        mgrsStr = ""
+        plusCodeStr = ""
+        mapsUrl = ""
+      }
 
       val row = listOf(
         item.displayName,

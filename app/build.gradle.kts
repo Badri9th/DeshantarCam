@@ -95,6 +95,7 @@ dependencies {
   implementation(libs.androidx.camera.video)
   implementation(libs.androidx.camera.view)
   implementation(libs.androidx.camera.effects)
+  implementation(libs.androidx.camera.extensions)
 
   implementation(libs.androidx.exifinterface)
   implementation(libs.androidx.media3.common)

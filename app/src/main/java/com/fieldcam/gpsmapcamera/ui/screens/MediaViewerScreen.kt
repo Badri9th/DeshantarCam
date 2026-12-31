@@ -1,6 +1,8 @@
 package com.fieldcam.gpsmapcamera.ui.screens
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -41,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoFixHigh
@@ -49,7 +52,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
@@ -89,9 +91,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -122,7 +122,6 @@ fun MediaViewerScreen(
   onReStamp: (String) -> Unit = {},
 ) {
   val context = LocalContext.current
-  val clipboardManager = LocalClipboardManager.current
   val scope = rememberCoroutineScope()
 
   val allItems by viewModel.mediaItems.collectAsState()
@@ -312,7 +311,8 @@ fun MediaViewerScreen(
       onDismiss = { showInfoSheet = false },
       onCopyCoordinates = { lat, lng ->
         val coordText = String.format(Locale.US, "%.6f, %.6f", lat, lng)
-        clipboardManager.setText(AnnotatedString(coordText))
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("Coordinates", coordText))
         Toast.makeText(context, "Coordinates copied: $coordText", Toast.LENGTH_SHORT).show()
       },
       onOpenGoogleMaps = { lat, lng ->
@@ -807,8 +807,6 @@ private fun MediaInfoBottomSheet(
     SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.getDefault())
       .format(Date(item.dateAddedSec * 1000L))
   }
-  val hasGps = item.latitude != null && item.longitude != null
-
   ModalBottomSheet(
     onDismissRequest = onDismiss,
     sheetState = sheetState,
@@ -837,9 +835,9 @@ private fun MediaInfoBottomSheet(
       InfoRow(label = "File Size", value = formatFileSize(item.sizeBytes))
       InfoRow(label = "Captured", value = dateStr)
 
-      if (hasGps) {
-        val lat = item.latitude!!
-        val lng = item.longitude!!
+      val lat = item.latitude
+      val lng = item.longitude
+      if (lat != null && lng != null) {
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
         Row(
           verticalAlignment = Alignment.CenterVertically,
@@ -887,7 +885,7 @@ private fun MediaInfoBottomSheet(
             modifier = Modifier.weight(1f),
           ) {
             Icon(
-              imageVector = Icons.Default.OpenInNew,
+              imageVector = Icons.AutoMirrored.Filled.OpenInNew,
               contentDescription = null,
               modifier = Modifier.size(16.dp),
             )

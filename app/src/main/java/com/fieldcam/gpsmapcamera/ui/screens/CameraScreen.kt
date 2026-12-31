@@ -3,21 +3,28 @@ package com.fieldcam.gpsmapcamera.ui.screens
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.ImageFormat
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.location.Location
+import android.media.ImageReader
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Size
@@ -64,13 +71,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,61 +84,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AddLocationAlt
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Assessment
-import androidx.compose.material.icons.filled.Brightness6
-import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.FlashAuto
-import androidx.compose.material.icons.filled.FlashOff
-import androidx.compose.material.icons.filled.FlashOn
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Style
-import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -155,20 +114,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -176,8 +127,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import coil.compose.rememberAsyncImagePainter
-import com.fieldcam.gpsmapcamera.BuildConfig
 import com.fieldcam.gpsmapcamera.data.AppUpdateManager
 import com.fieldcam.gpsmapcamera.data.CameraCapabilitiesHelper
 import com.fieldcam.gpsmapcamera.data.PhysicalLensInfo
@@ -191,31 +140,38 @@ import com.fieldcam.gpsmapcamera.model.TouchAction
 import com.fieldcam.gpsmapcamera.model.VideoQualityOption
 import com.fieldcam.gpsmapcamera.stamp.StampBitmapRenderer
 import com.fieldcam.gpsmapcamera.ui.MainViewModel
-import com.fieldcam.gpsmapcamera.ui.components.BetaBadge
+import com.fieldcam.gpsmapcamera.ui.components.AppUpdateDialog
+import com.fieldcam.gpsmapcamera.ui.components.CameraBottomBar
 import com.fieldcam.gpsmapcamera.ui.components.DeshantarAmber
 import com.fieldcam.gpsmapcamera.ui.components.DeshantarAmberBright
+import com.fieldcam.gpsmapcamera.ui.components.ExposureBrightnessPanel
 import com.fieldcam.gpsmapcamera.ui.components.FloatingTopToolbar
 import com.fieldcam.gpsmapcamera.ui.components.FocusReticleAndEvSlider
 import com.fieldcam.gpsmapcamera.ui.components.GnssStatusChips
-import com.fieldcam.gpsmapcamera.ui.components.HalfCircleZoomDial
 import com.fieldcam.gpsmapcamera.ui.components.LiveStampOverlay
+import com.fieldcam.gpsmapcamera.ui.components.PostCaptureNoteDialog
 import com.fieldcam.gpsmapcamera.ui.components.ProCameraState
 import com.fieldcam.gpsmapcamera.ui.components.ProControlType
-import com.fieldcam.gpsmapcamera.ui.components.ProRadialDialToolbar
 import com.fieldcam.gpsmapcamera.ui.components.ProWbOptions
+import com.fieldcam.gpsmapcamera.ui.components.ProjectProfileDialog
+import com.fieldcam.gpsmapcamera.ui.components.QrDetectedDialog
 import com.fieldcam.gpsmapcamera.ui.components.RecTimerBadge
-import com.fieldcam.gpsmapcamera.ui.components.ReleaseNotesCard
 import com.fieldcam.gpsmapcamera.ui.components.TooltipBanner
-import com.fieldcam.gpsmapcamera.ui.components.TooltipIconButton
+import com.fieldcam.gpsmapcamera.ui.components.TopMenuAspectDropdown
+import com.fieldcam.gpsmapcamera.ui.components.TopMenuFiltersStrip
+import com.fieldcam.gpsmapcamera.ui.components.TopMenuMoreDropdown
+import com.fieldcam.gpsmapcamera.ui.components.TopMenuTimerDropdown
 import com.fieldcam.gpsmapcamera.ui.components.rotateLayout
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
@@ -563,6 +519,8 @@ fun CameraScreen(
   var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
   var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
   var cameraRef by remember { mutableStateOf<Camera?>(null) }
+  var activeVendorExtension by remember { mutableStateOf(false) }
+  var cameraRebindTick by remember { mutableIntStateOf(0) }
   var physicalBackLenses by remember { mutableStateOf<List<PhysicalLensInfo>>(emptyList()) }
   LaunchedEffect(context) {
     physicalBackLenses = CameraCapabilitiesHelper.enumeratePhysicalBackLenses(context)
@@ -604,7 +562,8 @@ fun CameraScreen(
   }
 
   // Apply real Camera2Interop manual Focus, Shutter, ISO, WB, EV & Hardware Scene Mode hints
-  LaunchedEffect(proState, cameraRef, settings.extensionMode) {
+  // (falls back to CONTROL_SCENE_MODE hints when vendor CameraX Extensions are not active)
+  LaunchedEffect(proState, cameraRef, settings.extensionMode, activeVendorExtension) {
     val cam = cameraRef ?: return@LaunchedEffect
     runCatching {
       val expState = cam.cameraInfo.exposureState
@@ -624,7 +583,7 @@ fun CameraScreen(
         CameraExtensionMode.AUTO -> CaptureRequest.CONTROL_SCENE_MODE_DISABLED
         CameraExtensionMode.NONE -> null
       }
-      val applySceneMode = !isAeOff && when (settings.extensionMode) {
+      val applySceneMode = !isAeOff && !activeVendorExtension && when (settings.extensionMode) {
         CameraExtensionMode.NIGHT, CameraExtensionMode.HDR ->
           targetSceneMode != null && supportedSceneModes.contains(targetSceneMode)
         CameraExtensionMode.AUTO -> true
@@ -735,6 +694,44 @@ fun CameraScreen(
       object : ImageCapture.OnImageSavedCallback {
         override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
           viewModel.onRawPhotoCaptured(tmp, isFrontCamera, capturedStep)
+          if (latestSettings.rawCaptureEnabled && !isVideoMode && supportsRawCurrentLens && hasCameraPerm) {
+            val baseName = "IMG_${System.currentTimeMillis()}"
+            val folderName = latestSettings.activeFolderName
+            val rawLoc = latestResolvedLoc
+            val rawAlt = latestLiveLoc.altitudeMeters
+            val frontNow = isFrontCamera
+            val preferredLensId = activePhysicalLens?.id
+            scope.launch {
+              var didUnbind = false
+              try {
+                val savedDng = captureAndSaveRawDngSidecar(
+                  context = context,
+                  isFrontCamera = frontNow,
+                  preferredLensId = preferredLensId,
+                  baseName = baseName,
+                  folderName = folderName,
+                  resolvedLoc = rawLoc,
+                  altitudeMeters = rawAlt,
+                  orientationDeg = capturedStep,
+                  beforeOpenCamera = {
+                    didUnbind = true
+                    withContext(Dispatchers.Main) {
+                      runCatching {
+                        ProcessCameraProvider.getInstance(context).get().unbindAll()
+                      }
+                    }
+                  },
+                )
+                if (savedDng != null) {
+                  viewModel.setBanner("Saved photo + DNG")
+                }
+              } catch (_: Throwable) {
+                // Non-blocking: never let RAW/DNG failures break normal JPEG + stamped capture
+              } finally {
+                if (didUnbind) cameraRebindTick++
+              }
+            }
+          }
         }
 
         override fun onError(exception: ImageCaptureException) {
@@ -862,6 +859,7 @@ fun CameraScreen(
     isFrontCamera,
     isVideoMode,
     settings.aspectRatio,
+    settings.extensionMode,
     settings.videoQuality,
     settings.videoFps,
     settings.videoStabilizationEnabled,
@@ -870,12 +868,31 @@ fun CameraScreen(
     settings.frontPhotoResolutionKey,
     settings.qrScanEnabled,
     videoBindRotation,
+    cameraRebindTick,
   ) {
     if (!hasCameraPerm) return@LaunchedEffect
-    val providerFuture = ProcessCameraProvider.getInstance(context)
-    providerFuture.addListener({
-      val provider = providerFuture.get()
-      val selector = if (isFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+    val provider = runCatching {
+      suspendCancellableCoroutine<ProcessCameraProvider> { cont ->
+        val future = ProcessCameraProvider.getInstance(context)
+        future.addListener({
+          runCatching { cont.resume(future.get()) }
+            .onFailure { err -> if (cont.isActive) cont.cancel(err) }
+        }, ContextCompat.getMainExecutor(context))
+      }
+    }.getOrNull() ?: return@LaunchedEffect
+    val baseSelector = if (isFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+    val (selector, usingVendorExtension) = if (!isVideoMode && settings.extensionMode != CameraExtensionMode.NONE) {
+      CameraCapabilitiesHelper.resolveExtensionCameraSelector(
+        context = context,
+        provider = provider,
+        baseSelector = baseSelector,
+        mode = settings.extensionMode,
+      )
+    } else {
+      baseSelector to false
+    }
+    activeVendorExtension = usingVendorExtension
+    run {
 
       val selectedPhotoKey = if (isFrontCamera) {
         settings.frontPhotoResolutionKey
@@ -1109,12 +1126,25 @@ fun CameraScreen(
         provider.unbindAll()
         cameraRef = provider.bindToLifecycle(lifecycleOwner, selector, groupBuilder.build())
       }
-      if (bindResult.isFailure && isVideoMode) {
+      if (bindResult.isFailure && !isVideoMode && usingVendorExtension) {
+        // Fallback smoothly to base CameraSelector + Camera2 CONTROL_SCENE_MODE hints
+        activeVendorExtension = false
+        val fallbackExt = runCatching {
+          provider.unbindAll()
+          cameraRef = provider.bindToLifecycle(lifecycleOwner, baseSelector, groupBuilder.build())
+        }
+        if (fallbackExt.isFailure) {
+          runCatching {
+            provider.unbindAll()
+            cameraRef = provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, ic)
+          }
+        }
+      } else if (bindResult.isFailure && isVideoMode) {
         activeOverlayEffect?.close()
         activeOverlayEffect = null
         val fallbackBind = runCatching {
           provider.unbindAll()
-          cameraRef = provider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+          cameraRef = provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, vc)
         }
         if (fallbackBind.isFailure) {
           // Safe SDR fallback (handles devices where HLG 10-bit or EIS fails to bind)
@@ -1125,7 +1155,7 @@ fun CameraScreen(
           videoCapture = safeVc
           runCatching {
             provider.unbindAll()
-            cameraRef = provider.bindToLifecycle(lifecycleOwner, selector, preview, safeVc)
+            cameraRef = provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, safeVc)
           }
         }
       }
@@ -1141,7 +1171,7 @@ fun CameraScreen(
           }
         }
       }
-    }, ContextCompat.getMainExecutor(context))
+    }
   }
 
   Box(
@@ -1492,277 +1522,95 @@ fun CameraScreen(
         onShowTooltip = ::showTooltip,
       )
 
-      // Drop-down floating capsule for Aspect Ratio
+      // Drop-down floating capsules for Aspect Ratio, Timer, More, and FX Filters
       if (activeTopMenu == "aspect") {
-        Surface(
-          shape = RoundedCornerShape(22.dp),
-          color = Color(0xD90E151D),
-          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-          ) {
-            CameraAspectRatio.entries.forEach { ar ->
-              val selected = settings.aspectRatio == ar
-              Box(
-                modifier = Modifier
-                  .clip(RoundedCornerShape(16.dp))
-                  .background(if (selected) DeshantarAmber else Color.Transparent)
-                  .clickable {
-                    activeTopMenu = ""
-                    viewModel.updateSettings { cur ->
-                      fun matchesRatio(key: String): Boolean {
-                        val sz = CameraCapabilitiesHelper.parseResolutionKey(key) ?: return true
-                        val r = sz.width.toFloat() / sz.height.toFloat().coerceAtLeast(1f)
-                        return when (ar) {
-                          CameraAspectRatio.RATIO_16_9 -> abs(r - 16f / 9f) < 0.08f
-                          CameraAspectRatio.RATIO_4_3 -> abs(r - 4f / 3f) < 0.08f
-                          CameraAspectRatio.RATIO_1_1 -> abs(r - 1f) < 0.06f || abs(r - 4f / 3f) < 0.08f
-                        }
-                      }
-                      cur.copy(
-                        aspectRatio = ar,
-                        backPhotoResolutionKey = if (matchesRatio(cur.backPhotoResolutionKey)) cur.backPhotoResolutionKey else "AUTO",
-                        frontPhotoResolutionKey = if (matchesRatio(cur.frontPhotoResolutionKey)) cur.frontPhotoResolutionKey else "AUTO",
-                      )
-                    }
-                  }
-                  .padding(horizontal = 16.dp, vertical = 6.dp),
-              ) {
-                Text(
-                  text = ar.label,
-                  color = if (selected) Color(0xFF1A1000) else Color.White,
-                  fontSize = 12.sp,
-                  fontWeight = FontWeight.Bold,
-                )
+        TopMenuAspectDropdown(
+          selectedAspectRatio = settings.aspectRatio,
+          onSelectAspectRatio = { ar ->
+            activeTopMenu = ""
+            viewModel.updateSettings { cur ->
+              fun matchesRatio(key: String): Boolean {
+                val sz = CameraCapabilitiesHelper.parseResolutionKey(key) ?: return true
+                val r = sz.width.toFloat() / sz.height.toFloat().coerceAtLeast(1f)
+                return when (ar) {
+                  CameraAspectRatio.RATIO_16_9 -> abs(r - 16f / 9f) < 0.08f
+                  CameraAspectRatio.RATIO_4_3 -> abs(r - 4f / 3f) < 0.08f
+                  CameraAspectRatio.RATIO_1_1 -> abs(r - 1f) < 0.06f || abs(r - 4f / 3f) < 0.08f
+                }
               }
+              cur.copy(
+                aspectRatio = ar,
+                backPhotoResolutionKey = if (matchesRatio(cur.backPhotoResolutionKey)) cur.backPhotoResolutionKey else "AUTO",
+                frontPhotoResolutionKey = if (matchesRatio(cur.frontPhotoResolutionKey)) cur.frontPhotoResolutionKey else "AUTO",
+              )
             }
-          }
-        }
+          },
+        )
       }
 
-      // Drop-down floating capsule for Timer
       if (activeTopMenu == "timer") {
-        Surface(
-          shape = RoundedCornerShape(22.dp),
-          color = Color(0xD90E151D),
-          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-          ) {
-            listOf(0, 3, 5, 10).forEach { sec ->
-              val selected = settings.timerSeconds == sec
-              Box(
-                modifier = Modifier
-                  .clip(RoundedCornerShape(16.dp))
-                  .background(if (selected) DeshantarAmber else Color.Transparent)
-                  .clickable {
-                    activeTopMenu = ""
-                    viewModel.updateSettings { it.copy(timerSeconds = sec) }
-                  }
-                  .padding(horizontal = 14.dp, vertical = 6.dp),
-              ) {
-                Text(
-                  text = if (sec == 0) "Off" else "${sec}s",
-                  color = if (selected) Color(0xFF1A1000) else Color.White,
-                  fontSize = 12.sp,
-                  fontWeight = FontWeight.Bold,
-                )
-              }
-            }
-          }
-        }
+        TopMenuTimerDropdown(
+          timerSeconds = settings.timerSeconds,
+          onSelectTimer = { sec ->
+            activeTopMenu = ""
+            viewModel.updateSettings { it.copy(timerSeconds = sec) }
+          },
+        )
       }
 
-      // Drop-down floating capsule for More (FX • QR • Settings)
       if (activeTopMenu == "more") {
-        Surface(
-          shape = RoundedCornerShape(22.dp),
-          color = Color(0xD90E151D),
-          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            val fxOn = settings.activeFilter != CameraFilter.NORMAL
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (fxOn) DeshantarAmber else Color.White.copy(alpha = 0.10f))
-                .clickable { activeTopMenu = "fx" }
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            ) {
-              Text(
-                if (fxOn) settings.activeFilter.label else "FX Filters",
-                color = if (fxOn) Color(0xFF1A1000) else Color.White,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-              )
-            }
-
-            Row(
-              modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (settings.qrScanEnabled) DeshantarAmber else Color.White.copy(alpha = 0.10f))
-                .clickable { viewModel.updateSettings { it.copy(qrScanEnabled = !it.qrScanEnabled) } }
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-              Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = if (settings.qrScanEnabled) Color(0xFF1A1000) else Color.White, modifier = Modifier.size(15.dp))
-              Text("QR", color = if (settings.qrScanEnabled) Color(0xFF1A1000) else Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-            }
-
-            Row(
-              modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color.White.copy(alpha = 0.10f))
-                .clickable {
-                  activeTopMenu = ""
-                  onOpenSettings()
-                }
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-              Icon(Icons.Default.Settings, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-              Text("Settings", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-            }
-          }
-        }
+        TopMenuMoreDropdown(
+          activeFilter = settings.activeFilter,
+          qrScanEnabled = settings.qrScanEnabled,
+          onOpenFx = { activeTopMenu = "fx" },
+          onToggleQr = { viewModel.updateSettings { it.copy(qrScanEnabled = !it.qrScanEnabled) } },
+          onOpenSettings = {
+            activeTopMenu = ""
+            onOpenSettings()
+          },
+        )
       }
 
-      // Drop-down horizontal FX Filters pill strip
       if (activeTopMenu == "fx" || showFilters) {
-        LazyRow(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          modifier = Modifier.padding(bottom = 2.dp),
-        ) {
-          items(CameraFilter.entries) { filter ->
-            val selected = settings.activeFilter == filter
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (selected) DeshantarAmber else Color.White.copy(alpha = 0.12f))
-                .clickable { viewModel.updateSettings { it.copy(activeFilter = filter) } }
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-              Text(
-                filter.label,
-                color = if (selected) Color(0xFF1A1000) else Color.White,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-              )
-            }
-          }
-        }
+        TopMenuFiltersStrip(
+          activeFilter = settings.activeFilter,
+          onSelectFilter = { filter -> viewModel.updateSettings { it.copy(activeFilter = filter) } },
+        )
       }
 
-      // Dedicated EV & Brightness Control Panel with Individual Lock / Unlock
       if (showExposurePanel) {
-        Surface(
-          color = Color(0xFF0F172A).copy(alpha = 0.90f),
-          shape = RoundedCornerShape(14.dp),
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-        ) {
-          Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              val evVal = proState.evIndex * evStepSize
-              Text(
-                text = String.format(Locale.US, "Exposure (EV): %+.1f", evVal),
-                color = Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-              )
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = {
-                  if (!settings.isEvLocked) {
-                    proState = proState.copy(evIndex = 0)
-                  }
-                  viewModel.updateSettings {
-                    it.copy(
-                      evIndex = if (it.isEvLocked) it.evIndex else 0,
-                      brightnessOffset = if (it.isBrightnessLocked) it.brightnessOffset else 0f,
-                    )
-                  }
-                }) {
-                  Text("Reset", color = Color(0xFF38BDF8), fontSize = 11.sp)
-                }
-                IconButton(
-                  onClick = {
-                    val nextLock = !settings.isEvLocked
-                    viewModel.updateSettings { it.copy(isEvLocked = nextLock) }
-                    showTooltip(if (nextLock) "Exposure (EV) Locked" else "Exposure (EV) Unlocked")
-                  },
-                  modifier = Modifier.size(32.dp),
-                ) {
-                  Icon(
-                    imageVector = if (settings.isEvLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                    contentDescription = "Lock EV",
-                    tint = if (settings.isEvLocked) Color(0xFFFACC15) else Color.White,
-                    modifier = Modifier.size(18.dp),
-                  )
-                }
-              }
+        ExposureBrightnessPanel(
+          evIndex = proState.evIndex,
+          evMinIndex = evMinIndex,
+          evMaxIndex = evMaxIndex,
+          evStepSize = evStepSize,
+          isEvLocked = settings.isEvLocked,
+          brightnessOffset = settings.brightnessOffset,
+          isBrightnessLocked = settings.isBrightnessLocked,
+          onEvIndexChange = { nextEv -> proState = proState.copy(evIndex = nextEv) },
+          onBrightnessChange = { v -> viewModel.updateSettings { it.copy(brightnessOffset = v) } },
+          onReset = {
+            if (!settings.isEvLocked) {
+              proState = proState.copy(evIndex = 0)
             }
-            Slider(
-              value = proState.evIndex.toFloat(),
-              enabled = !settings.isEvLocked,
-              onValueChange = { v ->
-                val nextEv = v.toInt().coerceIn(evMinIndex, evMaxIndex)
-                proState = proState.copy(evIndex = nextEv)
-              },
-              valueRange = evMinIndex.toFloat()..evMaxIndex.toFloat().coerceAtLeast(evMinIndex + 1f),
-              modifier = Modifier.height(24.dp),
-            )
-
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text(
-                text = "Brightness: ${(settings.brightnessOffset * 200).toInt()}%",
-                color = Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
+            viewModel.updateSettings {
+              it.copy(
+                evIndex = if (it.isEvLocked) it.evIndex else 0,
+                brightnessOffset = if (it.isBrightnessLocked) it.brightnessOffset else 0f,
               )
-              IconButton(
-                onClick = {
-                  val nextLock = !settings.isBrightnessLocked
-                  viewModel.updateSettings { it.copy(isBrightnessLocked = nextLock) }
-                  showTooltip(if (nextLock) "Brightness Locked" else "Brightness Unlocked")
-                },
-                modifier = Modifier.size(32.dp),
-              ) {
-                Icon(
-                  imageVector = if (settings.isBrightnessLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                  contentDescription = "Lock Brightness",
-                  tint = if (settings.isBrightnessLocked) Color(0xFFFACC15) else Color.White,
-                  modifier = Modifier.size(18.dp),
-                )
-              }
             }
-            Slider(
-              value = settings.brightnessOffset,
-              enabled = !settings.isBrightnessLocked,
-              onValueChange = { v ->
-                viewModel.updateSettings { it.copy(brightnessOffset = v) }
-              },
-              valueRange = -0.45f..0.45f,
-              modifier = Modifier.height(24.dp),
-            )
-          }
-        }
+          },
+          onToggleEvLock = {
+            val nextLock = !settings.isEvLocked
+            viewModel.updateSettings { it.copy(isEvLocked = nextLock) }
+            showTooltip(if (nextLock) "Exposure (EV) Locked" else "Exposure (EV) Unlocked")
+          },
+          onToggleBrightnessLock = {
+            val nextLock = !settings.isBrightnessLocked
+            viewModel.updateSettings { it.copy(isBrightnessLocked = nextLock) }
+            showTooltip(if (nextLock) "Brightness Locked" else "Brightness Unlocked")
+          },
+        )
       }
 
       // Live Recording Timer Badge — uses rotateLayout so landscape rotation reserves proper height
@@ -1872,14 +1720,10 @@ fun CameraScreen(
       }
     }
 
-    if (qrText != null) {
-      AlertDialog(
-        onDismissRequest = { viewModel.setQrDetected(null) },
-        title = { Text("QR Code Detected") },
-        text = { Text(qrText ?: "") },
-        confirmButton = {
-          TextButton(onClick = { viewModel.setQrDetected(null) }) { Text("Close") }
-        },
+    qrText?.let { detected ->
+      QrDetectedDialog(
+        qrText = detected,
+        onDismiss = { viewModel.setQrDetected(null) },
       )
     }
 
@@ -1907,626 +1751,129 @@ fun CameraScreen(
     }
 
     // Photon-style Pro Radial Dial + Shutter + Feature Bar (ALWAYS in front of the live stamp)
-    Column(
-      modifier = Modifier
-        .align(Alignment.BottomCenter)
-        .fillMaxWidth()
-        .background(Color(if (proExpanded || showZoomDial) 0xE80B1017 else 0xCC0E151D))
-        .navigationBarsPadding()
-        .padding(bottom = 8.dp),
-    ) {
-
-      // Photon Camera-style Dual Semi-Circle Pro Wheel (up to 2 active rings at once!)
-      ProRadialDialToolbar(
-        expanded = proExpanded,
-        onToggleExpanded = {
-          proExpanded = !proExpanded
-          if (proExpanded) {
-            showZoomDial = false
-            if (activeProControls.isEmpty()) {
-              activeProControls = listOf(ProControlType.ISO)
-            }
-          } else {
-            activeProControls = emptyList()
-          }
-        },
-        activeControls = activeProControls,
-        onToggleControl = { ctrl ->
-          activeProControls = when {
-            activeProControls.contains(ctrl) -> activeProControls.filterNot { it == ctrl }
-            activeProControls.size >= 2 -> listOf(activeProControls.first(), ctrl)
-            else -> activeProControls + ctrl
-          }
-        },
-        proState = proState,
-        maxFocusDiopters = proMaxFocusDiopters,
-        isoRange = proIsoRange,
-        shutterRangeNs = proShutterRangeNs,
-        evRange = evMinIndex..evMaxIndex,
-        evStepSize = evStepSize,
-        onUpdateState = { next ->
-          proState = next
-        },
-        meteredIso = meteredIso,
-        meteredShutterNs = meteredShutterNs,
-        meteredFocusDiopters = meteredFocusDiopters,
-      )
-
-      // Matching Half-Circle Zoom Dial (opens when tapping active zoom pill)
-      HalfCircleZoomDial(
-        visible = showZoomDial && !proExpanded,
-        zoomRatio = zoomRatio,
-        minZoom = minZoomRatio,
-        maxZoom = maxZoomRatio.coerceAtLeast(minZoomRatio + 0.5f),
-        onZoomChange = { next ->
-          zoomRatio = next
-          cameraRef?.cameraControl?.setZoomRatio(next)
-        },
-        onDismiss = { showZoomDial = false },
-      )
-
-      // Centered Physical Lens + Zoom Preset Pills (0.6x, 1x, 2x, Macro, etc.)
-      val zoomPresets = remember(minZoomRatio, maxZoomRatio, physicalBackLenses, isFrontCamera) {
-        if (!isFrontCamera && physicalBackLenses.size > 1) {
-          val list = mutableListOf<LensZoomChip>()
-          physicalBackLenses.forEach { lens ->
-            val targetZ = lens.opticalMultiplier.coerceIn(minZoomRatio, maxZoomRatio)
-            list += LensZoomChip(targetZ, lens.label, lens)
-          }
-          listOf(2f, 3f, 5f).forEach { z ->
-            if (maxZoomRatio >= z && list.none { abs(it.zoomValue - z) < 0.28f && it.physicalLens?.isMacro != true }) {
-              list += LensZoomChip(z, "${z.toInt()}x", null)
-            }
-          }
-          list.sortedWith(compareBy({ it.physicalLens?.isMacro == true }, { it.zoomValue }))
-        } else {
-          buildList {
-            if (minZoomRatio <= 0.85f) {
-              val uw = ((minZoomRatio * 10f).toInt() / 10f).coerceAtLeast(0.5f)
-              add(LensZoomChip(uw, "${uw}x"))
-            }
-            add(LensZoomChip(1f, "1x"))
-            if (maxZoomRatio >= 2f) add(LensZoomChip(2f, "2x"))
-            if (maxZoomRatio >= 3f) add(LensZoomChip(3f, "3x"))
-            if (maxZoomRatio >= 5f) add(LensZoomChip(5f, "5x"))
-          }
-        }
-      }
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-      ) {
-        zoomPresets.forEach { chip ->
-          val phys = chip.physicalLens
-          val isSelected = if (phys != null && settings.selectedLensId != null) {
-            settings.selectedLensId == phys.id && abs(zoomRatio - chip.zoomValue) < 0.3f
-          } else {
-            abs(zoomRatio - chip.zoomValue) < 0.22f
-          }
-          val displayTxt = if (isSelected && phys?.isMacro != true && abs(zoomRatio - chip.zoomValue) >= 0.08f) {
-            String.format(Locale.US, "%.1fx", zoomRatio)
-          } else chip.label
-          Box(
-            modifier = Modifier
-              .graphicsLayer { rotationZ = uiRot }
-              .height(28.dp)
-              .clip(RoundedCornerShape(14.dp))
-              .background(if (isSelected) DeshantarAmber else Color.White.copy(alpha = 0.14f))
-              .combinedClickable(
-                onClick = {
-                  if (isSelected) {
-                    proExpanded = false
-                    activeProControls = emptyList()
-                    showZoomDial = !showZoomDial
-                  } else {
-                    val targetZoom = chip.zoomValue.coerceIn(minZoomRatio, maxZoomRatio)
-                    zoomRatio = targetZoom
-                    cameraRef?.cameraControl?.setZoomRatio(targetZoom)
-                    if (phys != null) {
-                      viewModel.updateSettings { it.copy(selectedLensId = phys.id) }
-                      if (phys.minFocusDiopters > 0f) proMaxFocusDiopters = phys.minFocusDiopters
-                      proIsoRange = phys.isoRange
-                      proShutterRangeNs = phys.shutterRangeNs
-                      proState = ProCameraState(evIndex = proState.evIndex)
-                    } else if (settings.selectedLensId != null) {
-                      viewModel.updateSettings { it.copy(selectedLensId = null) }
-                    }
-                  }
-                },
-                onLongClick = {
-                  if (phys != null) {
-                    val rawTag = if (phys.supportsRawDng) " • RAW" else ""
-                    showTooltip("${phys.label} (${String.format(Locale.US, "%.1f", phys.focalLengthMm)}mm$rawTag)")
-                  } else {
-                    proExpanded = false
-                    activeProControls = emptyList()
-                    showZoomDial = !showZoomDial
-                  }
-                },
-              )
-              .padding(horizontal = 12.dp),
-            contentAlignment = Alignment.Center,
-          ) {
-            Text(
-              displayTxt,
-              color = if (isSelected) Color(0xFF1A1000) else Color.White,
-              fontSize = 11.5.sp,
-              fontWeight = FontWeight.Bold,
-            )
-          }
-        }
-      }
-
-      // Clean Mode Bar: Profile | PHOTO | VIDEO | Audio | Switch | Reports
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.10f))
-            .combinedClickable(
-              onClick = { showProfileDialog = true },
-              onLongClick = { showTooltip("One-Tap Project / Site Profiles") },
-            )
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        ) {
-          Icon(Icons.Default.Layers, contentDescription = "Site Profile", tint = DeshantarAmber, modifier = Modifier.size(14.dp))
-          Spacer(Modifier.width(4.dp))
-          val activeProfName = settings.projectProfiles.firstOrNull { it.id == settings.activeProfileId }?.name ?: "SITE"
-          Text(activeProfName.take(8).uppercase(), color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text(
-            text = "PHOTO",
-            color = if (!isVideoMode) Color.Black else Color.White.copy(alpha = 0.72f),
-            fontWeight = FontWeight.Bold,
-            fontSize = 11.5.sp,
-            modifier = Modifier
-              .clip(RoundedCornerShape(12.dp))
-              .background(if (!isVideoMode) DeshantarAmber else Color.Transparent)
-              .combinedClickable(
-                enabled = !isRecordingVideo,
-                onClick = { isVideoMode = false },
-                onLongClick = { showTooltip("Photo Capture Mode") },
-              )
-              .padding(horizontal = 12.dp, vertical = 4.dp),
-          )
-          Spacer(Modifier.width(4.dp))
-          Text(
-            text = "VIDEO",
-            color = if (isVideoMode) Color.White else Color.White.copy(alpha = 0.72f),
-            fontWeight = FontWeight.Bold,
-            fontSize = 11.5.sp,
-            modifier = Modifier
-              .clip(RoundedCornerShape(12.dp))
-              .background(if (isVideoMode) Color(0xFFDC2626) else Color.Transparent)
-              .combinedClickable(
-                enabled = !isRecordingVideo,
-                onClick = { isVideoMode = true },
-                onLongClick = { showTooltip("Video Recording Mode (with Live GPS Stamp)") },
-              )
-              .padding(horizontal = 12.dp, vertical = 4.dp),
-          )
-          if (isVideoMode) {
-            TooltipIconButton(
-              rotationDeg = uiRot,
-              onLongClick = { showTooltip(if (settings.videoWithVoice) "Video Microphone: On" else "Video Microphone: Muted") },
-              onClick = {
-                if (!isRecordingVideo) {
-                  viewModel.updateSettings { it.copy(videoWithVoice = !it.videoWithVoice) }
-                }
-              },
-            ) {
-              Icon(
-                if (settings.videoWithVoice) Icons.Default.Mic else Icons.Default.MicOff,
-                contentDescription = "Video Audio",
-                tint = Color.White,
-                modifier = Modifier.size(18.dp),
-              )
-            }
-          }
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-              .clip(RoundedCornerShape(10.dp))
-              .background(Color.White.copy(alpha = 0.10f))
-              .combinedClickable(
-                onClick = onOpenReports,
-                onLongClick = { showTooltip("PDF, Before/After & KML/KMZ Reports") },
-              )
-              .padding(horizontal = 8.dp, vertical = 5.dp),
-          ) {
-            Icon(Icons.Default.Assessment, contentDescription = "Reports", tint = DeshantarAmberBright, modifier = Modifier.size(14.dp))
-          }
-          TooltipIconButton(
-            rotationDeg = uiRot,
-            onLongClick = { showTooltip("Switch Front / Rear Camera") },
-            onClick = { if (!isRecordingVideo) isFrontCamera = !isFrontCamera },
-          ) {
-            Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White, modifier = Modifier.size(20.dp))
-          }
-        }
-      }
-
-      // Main Action Row: Preview | Map Data | Shutter/Record | Add Stamp | Template
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Column(
-          horizontalAlignment = Alignment.CenterHorizontally,
-          modifier = Modifier
-            .graphicsLayer { rotationZ = uiRot }
-            .combinedClickable(
-              onClick = onOpenGallery,
-              onLongClick = { showTooltip("Preview Gallery & Photo Map") },
-            ),
-        ) {
-          Box(
-            modifier = Modifier
-              .size(44.dp)
-              .graphicsLayer { scaleX = previewScale; scaleY = previewScale }
-              .clip(CircleShape)
-              .background(Color(0xFF1E293B))
-              .border(1.5.dp, Color.White.copy(alpha = 0.6f), CircleShape),
-            contentAlignment = Alignment.Center,
-          ) {
-            if (lastThumb != null) {
-              Image(
-                bitmap = lastThumb!!.asImageBitmap(),
-                contentDescription = "Preview",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-              )
-            } else if (lastUri != null) {
-              Image(
-                painter = rememberAsyncImagePainter(lastUri),
-                contentDescription = "Preview",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-              )
-            } else {
-              Icon(Icons.Default.PhotoLibrary, contentDescription = "Preview", tint = Color.White)
-            }
-          }
-          Text("Preview", color = Color.White, fontSize = 10.sp)
-        }
-
-        if (isRecordingVideo) {
-          // Pause / Resume Recording button
-          Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-              .graphicsLayer { rotationZ = uiRot }
-              .combinedClickable(
-                onClick = { togglePauseResumeRecording() },
-                onLongClick = { showTooltip(if (isRecordingPaused) "Resume Video Recording" else "Pause Video Recording") },
-              ),
-          ) {
-            Box(
-              modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(if (isRecordingPaused) Color(0xFFFACC15) else Color.White.copy(alpha = 0.22f)),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = if (isRecordingPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                contentDescription = if (isRecordingPaused) "Resume" else "Pause",
-                tint = if (isRecordingPaused) Color.Black else Color.White,
-              )
-            }
-            Text(if (isRecordingPaused) "Resume" else "Pause", color = Color.White, fontSize = 10.sp)
+    CameraBottomBar(
+      modifier = Modifier.align(Alignment.BottomCenter),
+      proExpanded = proExpanded,
+      onToggleProExpanded = {
+        proExpanded = !proExpanded
+        if (proExpanded) {
+          showZoomDial = false
+          if (activeProControls.isEmpty()) {
+            activeProControls = listOf(ProControlType.ISO)
           }
         } else {
-          Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-              .graphicsLayer { rotationZ = uiRot }
-              .combinedClickable(
-                onClick = onOpenLocations,
-                onLongClick = { showTooltip("Edit Address & Saved Map Locations") },
-              ),
-          ) {
-            Icon(Icons.Default.LocationOn, contentDescription = "Map Data", tint = DeshantarAmberBright)
-            Text("Map Data", color = Color.White, fontSize = 10.sp)
-          }
+          activeProControls = emptyList()
         }
-
-        // Shutter / Record / Stop Button
-        Box(
-          modifier = Modifier
-            .size(72.dp)
-            .graphicsLayer { scaleX = shutterScale; scaleY = shutterScale }
-            .clip(CircleShape)
-            .border(4.dp, if (isRecordingVideo) Color(0xFFEF4444) else Color.White, CircleShape)
-            .padding(6.dp)
-            .combinedClickable(
-              onClick = { if (isVideoMode) toggleVideoRecording() else triggerPhotoCapture() },
-              onLongClick = {
-                showTooltip(
-                  when {
-                    isRecordingVideo -> "Stop Video Recording"
-                    isVideoMode -> "Start Video Recording"
-                    else -> "Capture Photo"
-                  }
-                )
-              },
-            ),
-          contentAlignment = Alignment.Center,
-        ) {
-          if (isRecordingVideo) {
-            Box(
-              modifier = Modifier
-                .size(28.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(Color(0xFFEF4444)),
-            )
-          } else {
-            Box(
-              modifier = Modifier
-                .fillMaxSize()
-                .clip(CircleShape)
-                .background(if (isVideoMode) Color(0xFFDC2626) else DeshantarAmber),
-            )
-          }
+      },
+      activeProControls = activeProControls,
+      onToggleProControl = { ctrl ->
+        activeProControls = when {
+          activeProControls.contains(ctrl) -> activeProControls.filterNot { it == ctrl }
+          activeProControls.size >= 2 -> listOf(activeProControls.first(), ctrl)
+          else -> activeProControls + ctrl
         }
-
-        if (isRecordingVideo) {
-          // Snap Photo While Recording button
-          Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-              .graphicsLayer { rotationZ = uiRot }
-              .combinedClickable(
-                onClick = { snapPhotoDuringRecording() },
-                onLongClick = { showTooltip("Snap GPS-Stamped Photo While Recording") },
-              ),
-          ) {
-            Box(
-              modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(Color.White),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Default.PhotoCamera,
-                contentDescription = "Snap Photo",
-                tint = Color.Black,
-              )
-            }
-            Text("Snap", color = Color.White, fontSize = 10.sp)
-          }
-        } else {
-          Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-              .graphicsLayer { rotationZ = uiRot }
-              .combinedClickable(
-                onClick = onOpenAddGpsStamp,
-                onLongClick = { showTooltip("Add GPS Stamp to Existing Photos & Videos") },
-              ),
-          ) {
-            Icon(Icons.Default.AddLocationAlt, contentDescription = "Add GPS Stamp", tint = DeshantarAmber)
-            Text(
-              "Add Stamp",
-              color = Color.White,
-              fontSize = 10.sp,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
+      },
+      proState = proState,
+      proMaxFocusDiopters = proMaxFocusDiopters,
+      proIsoRange = proIsoRange,
+      proShutterRangeNs = proShutterRangeNs,
+      evRange = evMinIndex..evMaxIndex,
+      evStepSize = evStepSize,
+      onUpdateProState = { next -> proState = next },
+      meteredIso = meteredIso,
+      meteredShutterNs = meteredShutterNs,
+      meteredFocusDiopters = meteredFocusDiopters,
+      showZoomDial = showZoomDial,
+      onShowZoomDialChange = { showZoomDial = it },
+      zoomRatio = zoomRatio,
+      minZoomRatio = minZoomRatio,
+      maxZoomRatio = maxZoomRatio,
+      physicalBackLenses = physicalBackLenses,
+      selectedLensId = settings.selectedLensId,
+      isFrontCamera = isFrontCamera,
+      onZoomChange = { next ->
+        zoomRatio = next
+        cameraRef?.cameraControl?.setZoomRatio(next)
+      },
+      onSelectPhysicalLens = { phys, targetZoom ->
+        zoomRatio = targetZoom
+        cameraRef?.cameraControl?.setZoomRatio(targetZoom)
+        if (phys != null) {
+          viewModel.updateSettings { it.copy(selectedLensId = phys.id) }
+          if (phys.minFocusDiopters > 0f) proMaxFocusDiopters = phys.minFocusDiopters
+          proIsoRange = phys.isoRange
+          proShutterRangeNs = phys.shutterRangeNs
+          proState = ProCameraState(evIndex = proState.evIndex)
+        } else if (settings.selectedLensId != null) {
+          viewModel.updateSettings { it.copy(selectedLensId = null) }
         }
-
-        Column(
-          horizontalAlignment = Alignment.CenterHorizontally,
-          modifier = Modifier
-            .graphicsLayer { rotationZ = uiRot }
-            .combinedClickable(
-              onClick = onOpenTemplates,
-              onLongClick = { showTooltip("Stamp Templates & Customizer") },
-            ),
-        ) {
-          Icon(Icons.Default.Style, contentDescription = "Template", tint = DeshantarAmber)
-          Text("Template", color = Color.White, fontSize = 10.sp)
-        }
-      }
-    }
+      },
+      activeProfileName = settings.projectProfiles.firstOrNull { it.id == settings.activeProfileId }?.name ?: "SITE",
+      onOpenProfileDialog = { showProfileDialog = true },
+      isVideoMode = isVideoMode,
+      isRecordingVideo = isRecordingVideo,
+      isRecordingPaused = isRecordingPaused,
+      videoWithVoice = settings.videoWithVoice,
+      onSelectVideoMode = { isVideoMode = it },
+      onToggleVideoVoice = { viewModel.updateSettings { it.copy(videoWithVoice = !it.videoWithVoice) } },
+      onOpenReports = onOpenReports,
+      onSwitchCamera = { isFrontCamera = !isFrontCamera },
+      lastThumb = lastThumb,
+      lastUri = lastUri,
+      previewScale = previewScale,
+      shutterScale = shutterScale,
+      uiRot = uiRot,
+      onOpenGallery = onOpenGallery,
+      onOpenLocations = onOpenLocations,
+      onTogglePauseResume = { togglePauseResumeRecording() },
+      onShutterClick = { if (isVideoMode) toggleVideoRecording() else triggerPhotoCapture() },
+      onSnapDuringRecording = { snapPhotoDuringRecording() },
+      onOpenAddGpsStamp = onOpenAddGpsStamp,
+      onOpenTemplates = onOpenTemplates,
+      onShowTooltip = ::showTooltip,
+    )
 
     if (showNoteDialog) {
-      var noteDraft by remember { mutableStateOf(settings.stampConfig.noteText) }
-      AlertDialog(
-        onDismissRequest = { viewModel.dismissPostCaptureNotePrompt() },
-        title = { Text("Update Note for Next Photo") },
-        text = {
-          OutlinedTextField(
-            value = noteDraft,
-            onValueChange = { noteDraft = it },
-            label = { Text("Note / Hashtag") },
-            singleLine = false,
-          )
+      PostCaptureNoteDialog(
+        initialNote = settings.stampConfig.noteText,
+        onSave = { noteDraft ->
+          viewModel.updateStampConfig { it.copy(noteText = noteDraft) }
+          viewModel.dismissPostCaptureNotePrompt()
         },
-        confirmButton = {
-          TextButton(onClick = {
-            viewModel.updateStampConfig { it.copy(noteText = noteDraft) }
-            viewModel.dismissPostCaptureNotePrompt()
-          }) { Text("Save") }
-        },
-        dismissButton = {
-          TextButton(onClick = { viewModel.dismissPostCaptureNotePrompt() }) { Text("Skip") }
-        },
+        onDismiss = { viewModel.dismissPostCaptureNotePrompt() },
       )
     }
 
     if (showProfileDialog) {
-      var newProfileName by remember { mutableStateOf("") }
-      AlertDialog(
-        onDismissRequest = { showProfileDialog = false },
-        title = { Text("Project / Site Profiles") },
-        text = {
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-              "One tap switches Folder, Note, Tag, Template & Logo together:",
-              fontSize = 12.sp,
-              color = Color.Gray,
-            )
-            settings.projectProfiles.forEach { prof ->
-              val isActive = settings.activeProfileId == prof.id
-              Surface(
-                color = if (isActive) Color(0xFF0EA5E9).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .clickable {
-                    viewModel.applyProjectProfile(prof)
-                    showProfileDialog = false
-                  },
-              ) {
-                Row(
-                  modifier = Modifier.padding(10.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(prof.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text(
-                      "Folder: ${prof.folderName} • ${prof.template.displayName.replace(" Template", "")}",
-                      fontSize = 11.sp,
-                      color = Color.Gray,
-                    )
-                    if (prof.noteText.isNotBlank()) {
-                      Text("Note: ${prof.noteText}", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                  }
-                  if (isActive) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = "Active", tint = Color(0xFF38BDF8))
-                  }
-                }
-              }
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              OutlinedTextField(
-                value = newProfileName,
-                onValueChange = { newProfileName = it },
-                label = { Text("New Profile Name") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-              )
-              IconButton(
-                onClick = {
-                  if (newProfileName.isNotBlank()) {
-                    viewModel.saveCurrentAsProfile(newProfileName)
-                    newProfileName = ""
-                    showProfileDialog = false
-                  }
-                },
-              ) {
-                Icon(Icons.Default.Add, contentDescription = "Save Current as Profile")
-              }
-            }
-          }
+      ProjectProfileDialog(
+        profiles = settings.projectProfiles,
+        activeProfileId = settings.activeProfileId,
+        onSelectProfile = { prof ->
+          viewModel.applyProjectProfile(prof)
+          showProfileDialog = false
         },
-        confirmButton = {
-          TextButton(onClick = { showProfileDialog = false }) { Text("Close") }
+        onSaveCurrentAsProfile = { name ->
+          viewModel.saveCurrentAsProfile(name)
+          showProfileDialog = false
         },
+        onDismiss = { showProfileDialog = false },
       )
     }
 
     val pendingUpdate = updateState.availableUpdate
     if (updateState.showStartupDialog && pendingUpdate != null) {
-      AlertDialog(
-        onDismissRequest = { if (!pendingUpdate.mandatory && !updateState.downloading) viewModel.dismissUpdatePopup() },
-        title = {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Text(
-              "What's New • v${pendingUpdate.versionName}",
-              fontSize = 18.sp,
-              fontWeight = FontWeight.Bold,
-            )
-            if (pendingUpdate.isPrerelease) {
-              BetaBadge()
+      AppUpdateDialog(
+        pendingUpdate = pendingUpdate,
+        updateState = updateState,
+        onDismiss = { viewModel.dismissUpdatePopup() },
+        onConfirmInstall = {
+          viewModel.downloadAndInstallUpdate { apkFile ->
+            if (AppUpdateManager.canInstallPackages(context)) {
+              context.startActivity(AppUpdateManager.buildInstallApkIntent(context, apkFile))
+            } else {
+              pendingApkInstallFile = apkFile
+              unknownAppsLauncher.launch(AppUpdateManager.buildUnknownSourcesSettingsIntent(context))
             }
-          }
-        },
-        text = {
-          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-              "v${BuildConfig.VERSION_NAME} → v${pendingUpdate.versionName}" +
-                if (pendingUpdate.publishedAt.isNotBlank()) "  •  ${pendingUpdate.publishedAt}" else "",
-              fontSize = 12.sp,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              fontWeight = FontWeight.Medium,
-            )
-            if (pendingUpdate.releaseNotes.isNotBlank()) {
-              Column(
-                modifier = Modifier
-                  .heightIn(max = 260.dp)
-                  .verticalScroll(rememberScrollState()),
-              ) {
-                ReleaseNotesCard(releaseNotes = pendingUpdate.releaseNotes)
-              }
-            }
-            if (updateState.downloading) {
-              val mbDone = String.format(Locale.US, "%.1f MB", updateState.downloadedBytes / (1024f * 1024f))
-              val mbTot = if (updateState.totalBytes > 0) {
-                String.format(Locale.US, " / %.1f MB", updateState.totalBytes / (1024f * 1024f))
-              } else ""
-              LinearProgressIndicator(
-                progress = { (updateState.downloadProgress / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
-              )
-              Text(
-                "Downloading ${updateState.downloadProgress}% ($mbDone$mbTot)",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            updateState.errorMessage?.let { err ->
-              Text(err, color = Color(0xFFDC2626), fontSize = 12.sp)
-            }
-          }
-        },
-        dismissButton = {
-          if (!pendingUpdate.mandatory && !updateState.downloading) {
-            TextButton(onClick = { viewModel.dismissUpdatePopup() }) { Text("Later") }
-          }
-        },
-        confirmButton = {
-          Button(
-            enabled = !updateState.downloading,
-            onClick = {
-              viewModel.downloadAndInstallUpdate { apkFile ->
-                if (AppUpdateManager.canInstallPackages(context)) {
-                  context.startActivity(AppUpdateManager.buildInstallApkIntent(context, apkFile))
-                } else {
-                  pendingApkInstallFile = apkFile
-                  unknownAppsLauncher.launch(AppUpdateManager.buildUnknownSourcesSettingsIntent(context))
-                }
-              }
-            },
-          ) {
-            Text(
-              when {
-                updateState.downloading -> "Downloading…"
-                updateState.downloadedApkPath != null -> "Install Now"
-                else -> "Download & Install"
-              }
-            )
           }
         },
       )
@@ -2534,8 +1881,149 @@ fun CameraScreen(
   }
 }
 
-private data class LensZoomChip(
-  val zoomValue: Float,
-  val label: String,
-  val physicalLens: PhysicalLensInfo? = null,
-)
+@SuppressLint("MissingPermission")
+private suspend fun captureAndSaveRawDngSidecar(
+  context: Context,
+  isFrontCamera: Boolean,
+  preferredLensId: String?,
+  baseName: String,
+  folderName: String,
+  resolvedLoc: com.fieldcam.gpsmapcamera.model.ResolvedStampLocation?,
+  altitudeMeters: Double,
+  orientationDeg: Int,
+  beforeOpenCamera: suspend () -> Unit,
+): android.net.Uri? = withTimeoutOrNull(4500L) {
+  val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return@withTimeoutOrNull null
+  val desiredFacing = if (isFrontCamera) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+  val candidateIds = buildList {
+    if (!isFrontCamera && !preferredLensId.isNullOrBlank()) add(preferredLensId)
+    addAll(manager.cameraIdList)
+  }.distinct()
+
+  var targetId: String? = null
+  var targetChars: CameraCharacteristics? = null
+  var rawSize: Size? = null
+  for (id in candidateIds) {
+    val chars = runCatching { manager.getCameraCharacteristics(id) }.getOrNull() ?: continue
+    val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: continue
+    if (facing != desiredFacing) continue
+    val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: continue
+    if (!caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)) continue
+    val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: continue
+    val sizes = map.getOutputSizes(ImageFormat.RAW_SENSOR) ?: continue
+    val best = sizes.maxByOrNull { it.width.toLong() * it.height.toLong() } ?: continue
+    targetId = id
+    targetChars = chars
+    rawSize = best
+    break
+  }
+  val camId = targetId ?: return@withTimeoutOrNull null
+  val chars = targetChars ?: return@withTimeoutOrNull null
+  val size = rawSize ?: return@withTimeoutOrNull null
+
+  beforeOpenCamera()
+
+  val bgThread = HandlerThread("RawDngCapture").apply { start() }
+  val bgHandler = Handler(bgThread.looper)
+  var cameraDevice: CameraDevice? = null
+  var captureSession: CameraCaptureSession? = null
+  var reader: ImageReader? = null
+  var rawImage: android.media.Image? = null
+
+  try {
+    reader = ImageReader.newInstance(size.width, size.height, ImageFormat.RAW_SENSOR, 1)
+    cameraDevice = suspendCancellableCoroutine<CameraDevice> { cont ->
+      manager.openCamera(
+        camId,
+        object : CameraDevice.StateCallback() {
+          override fun onOpened(camera: CameraDevice) {
+            if (cont.isActive) cont.resume(camera) else camera.close()
+          }
+          override fun onDisconnected(camera: CameraDevice) {
+            camera.close()
+            if (cont.isActive) cont.cancel(IllegalStateException("Camera disconnected"))
+          }
+          override fun onError(camera: CameraDevice, error: Int) {
+            camera.close()
+            if (cont.isActive) cont.cancel(IllegalStateException("Camera open error $error"))
+          }
+        },
+        bgHandler,
+      )
+    }
+
+    val dev = cameraDevice
+    val imgReader = reader
+    captureSession = suspendCancellableCoroutine<CameraCaptureSession> { cont ->
+      @Suppress("DEPRECATION")
+      dev.createCaptureSession(
+        listOf(imgReader.surface),
+        object : CameraCaptureSession.StateCallback() {
+          override fun onConfigured(session: CameraCaptureSession) {
+            if (cont.isActive) cont.resume(session) else session.close()
+          }
+          override fun onConfigureFailed(session: CameraCaptureSession) {
+            if (cont.isActive) cont.cancel(IllegalStateException("RAW session configure failed"))
+          }
+        },
+        bgHandler,
+      )
+    }
+
+    val sess = captureSession
+    val imgDeferred = kotlinx.coroutines.CompletableDeferred<android.media.Image>()
+    val resultDeferred = kotlinx.coroutines.CompletableDeferred<TotalCaptureResult>()
+    imgReader.setOnImageAvailableListener({ r ->
+      val img = runCatching { r.acquireLatestImage() }.getOrNull()
+      if (img != null) {
+        if (!imgDeferred.complete(img)) img.close()
+      }
+    }, bgHandler)
+
+    val req = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+      addTarget(imgReader.surface)
+      set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+    }.build()
+
+    sess.capture(
+      req,
+      object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+          session: CameraCaptureSession,
+          request: CaptureRequest,
+          result: TotalCaptureResult,
+        ) {
+          resultDeferred.complete(result)
+        }
+        override fun onCaptureFailed(
+          session: CameraCaptureSession,
+          request: CaptureRequest,
+          failure: CaptureFailure,
+        ) {
+          resultDeferred.completeExceptionally(IllegalStateException("RAW capture failed: ${failure.reason}"))
+        }
+      },
+      bgHandler,
+    )
+
+    val result = resultDeferred.await()
+    rawImage = imgDeferred.await()
+    StampBitmapRenderer.saveRawDngIfSupported(
+      context = context,
+      characteristics = chars,
+      captureResult = result,
+      rawImage = rawImage,
+      baseName = baseName,
+      folderName = folderName,
+      resolvedLoc = resolvedLoc,
+      altitudeMeters = altitudeMeters,
+      orientationDeg = orientationDeg,
+    )
+  } finally {
+    runCatching { rawImage?.close() }
+    runCatching { captureSession?.close() }
+    runCatching { cameraDevice?.close() }
+    runCatching { reader?.close() }
+    runCatching { bgThread.quitSafely() }
+  }
+}

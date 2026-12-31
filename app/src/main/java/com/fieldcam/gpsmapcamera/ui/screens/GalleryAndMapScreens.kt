@@ -1290,7 +1290,7 @@ fun PhotoMapScreen(
                 }
                 map.controller.setCenter(GeoPoint(latestLat, latestLng))
                 val box = BoundingBox.fromGeoPointsSafe(points)
-                if (box.latitudeSpan > 0.0001 || box.longitudeSpan > 0.0001) {
+                if (box.latitudeSpan > 0.0001 || box.longitudeSpanWithDateLine > 0.0001) {
                   map.post {
                     if (map.width > 0 && map.height > 0) {
                       runCatching {

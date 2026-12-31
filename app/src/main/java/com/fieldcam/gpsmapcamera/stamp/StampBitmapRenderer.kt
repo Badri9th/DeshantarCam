@@ -521,30 +521,30 @@ object StampBitmapRenderer {
     altitudeMeters: Double = 0.0,
     orientationDeg: Int = 0,
   ): Uri? = withContext(Dispatchers.IO) {
-    val hasRawCap = characteristics
-      .get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
-      ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true
-    if (!hasRawCap || rawImage.format != ImageFormat.RAW_SENSOR) return@withContext null
-
-    val exifOrientation = when (((orientationDeg % 360) + 360) % 360) {
-      90 -> ExifInterface.ORIENTATION_ROTATE_90
-      180 -> ExifInterface.ORIENTATION_ROTATE_180
-      270 -> ExifInterface.ORIENTATION_ROTATE_270
-      else -> ExifInterface.ORIENTATION_NORMAL
-    }
-
-    val relPath = resolveMediaRelativePath(folderName)
-    val displayName = "${baseName}_RAW.dng"
     val resolver = context.contentResolver
-    val values = ContentValues().apply {
-      put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
-      put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
-      put(MediaStore.Images.Media.RELATIVE_PATH, relPath)
-      put(MediaStore.Images.Media.IS_PENDING, 1)
-    }
-
     var insertedUri: Uri? = null
     runCatching {
+      val hasRawCap = characteristics
+        .get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+        ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true
+      if (!hasRawCap || rawImage.format != ImageFormat.RAW_SENSOR) return@withContext null
+
+      val exifOrientation = when (((orientationDeg % 360) + 360) % 360) {
+        90 -> ExifInterface.ORIENTATION_ROTATE_90
+        180 -> ExifInterface.ORIENTATION_ROTATE_180
+        270 -> ExifInterface.ORIENTATION_ROTATE_270
+        else -> ExifInterface.ORIENTATION_NORMAL
+      }
+
+      val relPath = resolveMediaRelativePath(folderName)
+      val displayName = "${baseName}_RAW.dng"
+      val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
+        put(MediaStore.Images.Media.RELATIVE_PATH, relPath)
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+      }
+
       val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
         ?: return@withContext null
       insertedUri = uri
@@ -876,7 +876,7 @@ object StampBitmapRenderer {
         ExifInterface.TAG_MAKE,
         ExifInterface.TAG_EXPOSURE_TIME,
         ExifInterface.TAG_F_NUMBER,
-        ExifInterface.TAG_ISO_SPEED_RATINGS,
+        ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
         ExifInterface.TAG_FOCAL_LENGTH,
         ExifInterface.TAG_FLASH,
         ExifInterface.TAG_WHITE_BALANCE,

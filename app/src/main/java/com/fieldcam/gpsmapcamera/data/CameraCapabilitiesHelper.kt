@@ -12,14 +12,22 @@ import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.DynamicRange
+import androidx.camera.extensions.ExtensionMode
+import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.Quality
 import androidx.camera.video.Recorder
+import androidx.core.content.ContextCompat
 import com.fieldcam.gpsmapcamera.model.CameraAspectRatio
+import com.fieldcam.gpsmapcamera.model.CameraExtensionMode
 import com.fieldcam.gpsmapcamera.model.VideoQualityOption
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -359,7 +367,7 @@ object CameraCapabilitiesHelper {
         CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA,
       ) == true
       val physicalIds = if (isLogicalMultiCam) {
-        runCatching { primaryChars?.physicalCameraIds }.getOrNull().orEmpty()
+        runCatching { primaryChars.physicalCameraIds }.getOrNull().orEmpty()
       } else {
         emptySet()
       }
@@ -456,6 +464,73 @@ object CameraCapabilitiesHelper {
         .sortedBy { it.opticalMultiplier }
     }.getOrDefault(emptyList())
   }
+
+  private fun CameraExtensionMode.toExtensionMode(): Int = when (this) {
+    CameraExtensionMode.NONE -> ExtensionMode.NONE
+    CameraExtensionMode.AUTO -> ExtensionMode.AUTO
+    CameraExtensionMode.NIGHT -> ExtensionMode.NIGHT
+    CameraExtensionMode.HDR -> ExtensionMode.HDR
+  }
+
+  private suspend fun awaitExtensionsManager(
+    context: Context,
+    provider: ProcessCameraProvider,
+  ): ExtensionsManager = suspendCancellableCoroutine { cont ->
+    val future = ExtensionsManager.getInstanceAsync(context, provider)
+    future.addListener(
+      {
+        if (cont.isActive) {
+          try {
+            cont.resume(future.get())
+          } catch (t: Throwable) {
+            cont.resumeWithException(t)
+          }
+        }
+      },
+      ContextCompat.getMainExecutor(context),
+    )
+    cont.invokeOnCancellation {
+      future.cancel(false)
+    }
+  }
+
+  suspend fun resolveExtensionCameraSelector(
+    context: Context,
+    provider: ProcessCameraProvider,
+    baseSelector: CameraSelector,
+    mode: CameraExtensionMode,
+  ): Pair<CameraSelector, Boolean> {
+    if (mode == CameraExtensionMode.NONE) return baseSelector to false
+    return runCatching {
+      val extMode = mode.toExtensionMode()
+      val manager = awaitExtensionsManager(context, provider)
+      if (manager.isExtensionAvailable(baseSelector, extMode)) {
+        manager.getExtensionEnabledCameraSelector(baseSelector, extMode) to true
+      } else {
+        baseSelector to false
+      }
+    }.getOrDefault(baseSelector to false)
+  }
+
+  fun querySupportedExtensionModes(
+    context: Context,
+    provider: ProcessCameraProvider,
+    baseSelector: CameraSelector,
+  ): List<CameraExtensionMode> = runCatching {
+    val manager = ExtensionsManager.getInstanceAsync(context, provider).get(1500L, TimeUnit.MILLISECONDS)
+    buildList {
+      add(CameraExtensionMode.NONE)
+      listOf(
+        CameraExtensionMode.AUTO,
+        CameraExtensionMode.NIGHT,
+        CameraExtensionMode.HDR,
+      ).forEach { mode ->
+        if (manager.isExtensionAvailable(baseSelector, mode.toExtensionMode())) {
+          add(mode)
+        }
+      }
+    }
+  }.getOrDefault(listOf(CameraExtensionMode.NONE))
 
   fun isHdr10BitVideoSupported(
     context: Context,
