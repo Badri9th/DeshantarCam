@@ -130,6 +130,7 @@ fun AddGpsStampScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
   onOpenGallery: () -> Unit,
+  initialMediaUri: String? = null,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -185,6 +186,13 @@ fun AddGpsStampScreen(
       pickedUris.addAll(uris)
       selectedPreviewIndex = 0
       statusMsg = null
+    }
+  }
+
+  LaunchedEffect(initialMediaUri) {
+    if (!initialMediaUri.isNullOrBlank() && pickedUris.isEmpty()) {
+      pickedUris.add(Uri.parse(initialMediaUri))
+      selectedPreviewIndex = 0
     }
   }
 

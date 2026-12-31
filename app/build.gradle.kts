@@ -100,6 +100,8 @@ dependencies {
   implementation(libs.androidx.media3.common)
   implementation(libs.androidx.media3.effect)
   implementation(libs.androidx.media3.transformer)
+  implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.ui)
   implementation(libs.play.services.location)
   implementation(libs.osmdroid.android)
   implementation(libs.zxing.core)

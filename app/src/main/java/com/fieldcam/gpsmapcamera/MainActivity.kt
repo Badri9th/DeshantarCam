@@ -81,7 +81,16 @@ class MainActivity : ComponentActivity() {
               onOpenAddGpsStamp = { navController.navigate("add_gps_stamp") },
             )
           }
-          composable("add_gps_stamp") {
+          composable(
+            route = "add_gps_stamp?uri={uri}",
+            arguments = listOf(
+              navArgument("uri") {
+                type = NavType.StringType
+                nullable = true
+                defaultValue = null
+              },
+            ),
+          ) { backStackEntry ->
             AddGpsStampScreen(
               viewModel = viewModel,
               onBack = { navController.popBackStack() },
@@ -90,6 +99,7 @@ class MainActivity : ComponentActivity() {
                   popUpTo("camera")
                 }
               },
+              initialMediaUri = backStackEntry.arguments?.getString("uri"),
             )
           }
           composable("templates") {
@@ -186,6 +196,8 @@ class MainActivity : ComponentActivity() {
                       navController.popBackStack()
                     }
                   },
+                  onOpenPhotoMap = { navController.navigate("photo_map") },
+                  onReStamp = { uriStr -> navController.navigate("add_gps_stamp?uri=${Uri.encode(uriStr)}") },
                 )
               }
               uriString == null || mediaLoaded -> {

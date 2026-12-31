@@ -10,11 +10,8 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
-import android.widget.MediaController
-import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -27,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -42,17 +40,12 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AddLocationAlt
-import androidx.compose.material.icons.filled.AddPhotoAlternate
-import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckCircle
@@ -60,13 +53,11 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.PlayCircleFilled
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Route
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
@@ -77,7 +68,6 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -85,21 +75,20 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -114,11 +103,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import coil.compose.rememberAsyncImagePainter
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.fieldcam.gpsmapcamera.data.CoordinateConverter
 import com.fieldcam.gpsmapcamera.data.MediaRepository
 import com.fieldcam.gpsmapcamera.model.CoordinateFormat
@@ -184,14 +174,15 @@ fun GalleryScreen(
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val items by viewModel.mediaItems.collectAsState()
-  var filterType by remember { mutableStateOf("ALL") } // ALL, PHOTOS, VIDEOS
+  var filterType by remember { mutableStateOf("ALL") } // ALL, PHOTOS, VIDEOS, ORIGINALS
   var selectedFolder by remember { mutableStateOf("ALL") }
   var selectedYear by remember { mutableStateOf("ALL") }
   var sortMode by remember { mutableStateOf(SortMode.NEWEST) }
   var groupMode by remember { mutableStateOf(GroupMode.DATE) }
   var gpsFilter by remember { mutableStateOf(GpsFilter.ALL) }
   var orientationFilter by remember { mutableStateOf(OrientationFilter.ALL) }
-  var showSortFilterDialog by remember { mutableStateOf(false) }
+  var gridColumns by remember { mutableIntStateOf(3) }
+  var showSortFilterSheet by remember { mutableStateOf(false) }
   var showDeleteConfirm by remember { mutableStateOf(false) }
   var pendingConsentItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
   var searchQuery by remember { mutableStateOf("") }
@@ -254,6 +245,8 @@ fun GalleryScreen(
       val typeOk = when (filterType) {
         "PHOTOS" -> !item.isVideo
         "VIDEOS" -> item.isVideo
+        "ORIGINALS" -> item.displayName.contains("_RAW_ORIG", ignoreCase = true) ||
+          item.displayName.endsWith(".dng", ignoreCase = true)
         else -> true
       }
       val folderOk = selectedFolder == "ALL" || item.folderName == selectedFolder
@@ -295,6 +288,21 @@ fun GalleryScreen(
       GroupMode.MONTH -> filtered.groupBy { monthFmt.format(Date(it.dateAddedSec * 1000L)) }.toList()
       GroupMode.YEAR -> filtered.groupBy { yearFmt.format(Date(it.dateAddedSec * 1000L)) }.toList()
     }
+  }
+
+  val photoCount = remember(filtered) { filtered.count { !it.isVideo } }
+  val videoCount = remember(filtered) { filtered.count { it.isVideo } }
+  val totalBytes = remember(filtered) { filtered.sumOf { it.sizeBytes } }
+  val totalMbStr = remember(totalBytes) { String.format(Locale.US, "%.1f MB", totalBytes / (1024.0 * 1024.0)) }
+
+  fun resetFilters() {
+    filterType = "ALL"
+    selectedFolder = "ALL"
+    selectedYear = "ALL"
+    sortMode = SortMode.NEWEST
+    groupMode = GroupMode.DATE
+    gpsFilter = GpsFilter.ALL
+    orientationFilter = OrientationFilter.ALL
   }
 
   fun shareSelectedFiles() {
@@ -374,7 +382,7 @@ fun GalleryScreen(
             IconButton(onClick = { showSearchPanel = !showSearchPanel }) {
               Icon(Icons.Default.Search, contentDescription = "Search & Date Range")
             }
-            IconButton(onClick = { showSortFilterDialog = true }) {
+            IconButton(onClick = { showSortFilterSheet = true }) {
               BadgedBox(
                 badge = {
                   if (hasActiveFilters) {
@@ -397,7 +405,118 @@ fun GalleryScreen(
     },
   ) { padding ->
     Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-      Column(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
+      // Quick Filter Chips LazyRow right below TopAppBar
+      LazyRow(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        item {
+          FilterChip(
+            selected = filterType == "ALL" && gpsFilter == GpsFilter.ALL,
+            onClick = {
+              filterType = "ALL"
+              gpsFilter = GpsFilter.ALL
+            },
+            label = { Text("All", fontSize = 12.sp) },
+          )
+        }
+        item {
+          FilterChip(
+            selected = filterType == "PHOTOS",
+            onClick = {
+              filterType = if (filterType == "PHOTOS") "ALL" else "PHOTOS"
+            },
+            label = { Text("Photos", fontSize = 12.sp) },
+          )
+        }
+        item {
+          FilterChip(
+            selected = filterType == "VIDEOS",
+            onClick = {
+              filterType = if (filterType == "VIDEOS") "ALL" else "VIDEOS"
+            },
+            label = { Text("Videos", fontSize = 12.sp) },
+          )
+        }
+        item {
+          FilterChip(
+            selected = gpsFilter == GpsFilter.WITH_GPS,
+            onClick = {
+              gpsFilter = if (gpsFilter == GpsFilter.WITH_GPS) GpsFilter.ALL else GpsFilter.WITH_GPS
+            },
+            leadingIcon = {
+              Icon(
+                Icons.Default.LocationOn,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+              )
+            },
+            label = { Text("GPS", fontSize = 12.sp) },
+          )
+        }
+        item {
+          FilterChip(
+            selected = filterType == "ORIGINALS",
+            onClick = {
+              filterType = if (filterType == "ORIGINALS") "ALL" else "ORIGINALS"
+            },
+            label = { Text("Originals", fontSize = 12.sp) },
+          )
+        }
+      }
+
+      // Compact Summary Bar + 1-tap Column Density Toggle (2 / 3 / 4)
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "${filtered.size} items • ${photoCount}P / ${videoCount}V • $totalMbStr",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        Surface(
+          shape = RoundedCornerShape(16.dp),
+          color = MaterialTheme.colorScheme.surfaceVariant,
+          modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable {
+              gridColumns = when (gridColumns) {
+                2 -> 3
+                3 -> 4
+                else -> 2
+              }
+            },
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.GridView,
+              contentDescription = "Toggle grid density",
+              modifier = Modifier.size(14.dp),
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+              text = "${gridColumns}×",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      }
+
+      Column(modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
           if (showSearchPanel || searchQuery.isNotBlank() || fromDateMs != null || toDateMs != null) {
             OutlinedTextField(
               value = searchQuery,
@@ -486,7 +605,11 @@ fun GalleryScreen(
               val summaryParts = buildList {
                 if (sortMode != SortMode.NEWEST) add(sortMode.label)
                 if (groupMode != GroupMode.DATE) add(groupMode.label)
-                if (filterType != "ALL") add(if (filterType == "PHOTOS") "Photos" else "Videos")
+                when (filterType) {
+                  "PHOTOS" -> add("Photos")
+                  "VIDEOS" -> add("Videos")
+                  "ORIGINALS" -> add("Originals")
+                }
                 if (gpsFilter != GpsFilter.ALL) add(gpsFilter.label)
                 if (orientationFilter != OrientationFilter.ALL) add(orientationFilter.label)
                 if (selectedYear != "ALL") add(selectedYear)
@@ -497,16 +620,10 @@ fun GalleryScreen(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
-              TextButton(onClick = {
-                filterType = "ALL"
-                selectedFolder = "ALL"
-                selectedYear = "ALL"
-                sortMode = SortMode.NEWEST
-                groupMode = GroupMode.DATE
-                gpsFilter = GpsFilter.ALL
-                orientationFilter = OrientationFilter.ALL
-              }) {
+              TextButton(onClick = { resetFilters() }) {
                 Text("Reset", fontSize = 11.sp)
               }
             }
@@ -518,20 +635,21 @@ fun GalleryScreen(
         }
       } else {
         LazyVerticalGrid(
-          columns = GridCells.Fixed(3),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          modifier = Modifier.fillMaxSize().padding(top = 6.dp),
+          columns = GridCells.Fixed(gridColumns),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+          modifier = Modifier.fillMaxSize(),
         ) {
           grouped.forEach { (header, groupItems) ->
             if (header.isNotBlank()) {
-              item(span = { GridItemSpan(3) }, key = "hdr_$header") {
+              item(span = { GridItemSpan(gridColumns) }, key = "hdr_$header") {
                 val groupKeys = groupItems.map { itemKey(it) }
                 val allDaySelected = groupKeys.isNotEmpty() && groupKeys.all { it in selectedKeys }
                 Row(
                   modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp, bottom = 4.dp, end = 4.dp),
+                    .padding(top = 12.dp, bottom = 4.dp, start = 4.dp, end = 4.dp),
                   horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -539,16 +657,16 @@ fun GalleryScreen(
                     text = "$header (${groupItems.size})",
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.onSurface,
                   )
                   Box(
                     modifier = Modifier
-                      .size(26.dp)
+                      .size(24.dp)
                       .clip(CircleShape)
                       .background(if (allDaySelected) MaterialTheme.colorScheme.primary else Color.Transparent)
                       .border(
-                        width = 1.8.dp,
-                        color = if (allDaySelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                        width = 1.6.dp,
+                        color = if (allDaySelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
                         shape = CircleShape,
                       )
                       .clickable {
@@ -567,7 +685,7 @@ fun GalleryScreen(
                         Icons.Default.Check,
                         contentDescription = "Selected all for $header",
                         tint = Color.White,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(14.dp),
                       )
                     }
                   }
@@ -578,19 +696,31 @@ fun GalleryScreen(
             items(groupItems, key = { itemKey(it) }) { item ->
               val key = itemKey(item)
               val isSelected = key in selectedKeys
-              val thumb by produceState<Bitmap?>(initialValue = null, key1 = item.uriString, key2 = item.isVideo) {
-                value = MediaRepository.loadThumbnailBitmap(context, item.uriString, item.isVideo, 320)
+              val isDng = item.displayName.endsWith(".dng", ignoreCase = true)
+              val isOrig = item.displayName.contains("_RAW_ORIG", ignoreCase = true) || isDng
+              var videoCoilFailed by remember(item.uriString) { mutableStateOf(false) }
+              val fallbackVideoThumb by produceState<Bitmap?>(
+                initialValue = null,
+                key1 = item.uriString,
+                key2 = item.isVideo && videoCoilFailed,
+              ) {
+                value = if (item.isVideo && videoCoilFailed) {
+                  MediaRepository.loadThumbnailBitmap(context, item.uriString, true, 320)
+                } else {
+                  null
+                }
               }
 
+              val cellShape = RoundedCornerShape(if (gridColumns == 4) 4.dp else 6.dp)
               Box(
                 modifier = Modifier
                   .aspectRatio(1f)
-                  .clip(RoundedCornerShape(8.dp))
+                  .clip(cellShape)
                   .background(Color(0xFF1E293B))
                   .border(
                     width = if (isSelected) 3.dp else 0.dp,
                     color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = cellShape,
                   )
                   .combinedClickable(
                     onClick = {
@@ -606,41 +736,113 @@ fun GalleryScreen(
                     },
                   ),
               ) {
-                if (thumb != null) {
+                if (item.isVideo && videoCoilFailed && fallbackVideoThumb != null) {
                   Image(
-                    bitmap = thumb!!.asImageBitmap(),
+                    bitmap = fallbackVideoThumb!!.asImageBitmap(),
                     contentDescription = item.displayName,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                   )
-                } else if (!item.isVideo) {
-                  Image(
-                    painter = rememberAsyncImagePainter(Uri.parse(item.uriString)),
+                } else {
+                  AsyncImage(
+                    model = remember(item.uriString) {
+                      ImageRequest.Builder(context)
+                        .data(Uri.parse(item.uriString))
+                        .crossfade(true)
+                        .build()
+                    },
                     contentDescription = item.displayName,
                     contentScale = ContentScale.Crop,
+                    onError = {
+                      if (item.isVideo) {
+                        videoCoilFailed = true
+                      }
+                    },
                     modifier = Modifier.fillMaxSize(),
                   )
                 }
 
-                if (item.isVideo) {
-                  Icon(
-                    Icons.Default.PlayCircleFilled,
-                    contentDescription = "Video",
-                    tint = Color.White.copy(alpha = 0.9f),
-                    modifier = Modifier.align(Alignment.Center).size(34.dp),
-                  )
+                // Crisp ORIG / DNG badge (top-left)
+                if (isOrig) {
+                  Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = if (isDng) Color(0xFFB45309).copy(alpha = 0.88f) else Color(0xFF0369A1).copy(alpha = 0.88f),
+                    modifier = Modifier
+                      .align(Alignment.TopStart)
+                      .padding(4.dp),
+                  ) {
+                    Text(
+                      text = if (isDng) "DNG" else "ORIG",
+                      color = Color.White,
+                      fontSize = if (gridColumns >= 4) 8.sp else 9.sp,
+                      fontWeight = FontWeight.Bold,
+                      modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                  }
                 }
 
+                // Crisp GPS badge (bottom-left)
                 if (item.latitude != null) {
-                  Text(
-                    text = "GPS",
-                    color = Color.White,
-                    fontSize = 10.sp,
+                  Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = Color.Black.copy(alpha = 0.65f),
                     modifier = Modifier
                       .align(Alignment.BottomStart)
-                      .background(Color.Black.copy(alpha = 0.65f))
-                      .padding(horizontal = 4.dp, vertical = 1.dp),
-                  )
+                      .padding(4.dp),
+                  ) {
+                    Row(
+                      modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Default.LocationOn,
+                        contentDescription = "GPS tagged",
+                        tint = Color.White,
+                        modifier = Modifier.size(if (gridColumns >= 4) 8.dp else 10.dp),
+                      )
+                      if (gridColumns < 4) {
+                        Text(
+                          text = "GPS",
+                          color = Color.White,
+                          fontSize = 9.sp,
+                          fontWeight = FontWeight.SemiBold,
+                        )
+                      }
+                    }
+                  }
+                }
+
+                // Crisp compact Video indicator pill (bottom-right)
+                if (item.isVideo) {
+                  Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color.Black.copy(alpha = 0.72f),
+                    modifier = Modifier
+                      .align(Alignment.BottomEnd)
+                      .padding(4.dp),
+                  ) {
+                    Row(
+                      modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Video",
+                        tint = Color.White,
+                        modifier = Modifier.size(if (gridColumns >= 4) 10.dp else 12.dp),
+                      )
+                      if (gridColumns < 4) {
+                        Text(
+                          text = "VID",
+                          color = Color.White,
+                          fontSize = 9.sp,
+                          fontWeight = FontWeight.SemiBold,
+                        )
+                      }
+                    }
+                  }
                 }
 
                 if (selectionMode) {
@@ -669,25 +871,48 @@ fun GalleryScreen(
           }
         }
       }
+      }
     }
 
-    if (showSortFilterDialog) {
-      val totalBytes = remember(filtered) { filtered.sumOf { it.sizeBytes } }
-      val totalMb = String.format(Locale.US, "%.1f MB", totalBytes / (1024.0 * 1024.0))
-      AlertDialog(
-        onDismissRequest = { showSortFilterDialog = false },
-        title = { Text("Sort & Filter Media") },
-        text = {
+    if (showSortFilterSheet) {
+      val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+      ModalBottomSheet(
+        onDismissRequest = { showSortFilterSheet = false },
+        sheetState = sheetState,
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 20.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column {
+              Text(
+                text = "Sort & Filter",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+              )
+              Text(
+                text = "Showing ${filtered.size} of ${items.size} items ($totalMbStr)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+          }
+
           Column(
-            modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(max = 420.dp)
+              .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            Text(
-              "Showing ${filtered.size} of ${items.size} items ($totalMb)",
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.primary,
-            )
-
             Text("Sort Order", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
               SortMode.entries.forEach { sm ->
@@ -714,7 +939,12 @@ fun GalleryScreen(
             HorizontalDivider()
             Text("Media Type", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              listOf("ALL" to "All", "PHOTOS" to "Photos", "VIDEOS" to "Videos").forEach { (k, label) ->
+              listOf(
+                "ALL" to "All",
+                "PHOTOS" to "Photos",
+                "VIDEOS" to "Videos",
+                "ORIGINALS" to "Originals",
+              ).forEach { (k, label) ->
                 FilterChip(
                   selected = filterType == k,
                   onClick = { filterType = k },
@@ -775,26 +1005,27 @@ fun GalleryScreen(
               }
             }
           }
-        },
-        dismissButton = {
-          TextButton(onClick = {
-            filterType = "ALL"
-            selectedFolder = "ALL"
-            selectedYear = "ALL"
-            sortMode = SortMode.NEWEST
-            groupMode = GroupMode.DATE
-            gpsFilter = GpsFilter.ALL
-            orientationFilter = OrientationFilter.ALL
-          }) {
-            Text("Reset All")
+
+          HorizontalDivider()
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            OutlinedButton(
+              onClick = { resetFilters() },
+              modifier = Modifier.weight(1f),
+            ) {
+              Text("Reset")
+            }
+            Button(
+              onClick = { showSortFilterSheet = false },
+              modifier = Modifier.weight(1f),
+            ) {
+              Text("Done")
+            }
           }
-        },
-        confirmButton = {
-          Button(onClick = { showSortFilterDialog = false }) {
-            Text("Done")
-          }
-        },
-      )
+        }
+      }
     }
 
     if (showDeleteConfirm) {
@@ -823,171 +1054,6 @@ fun GalleryScreen(
                 } else {
                   selectedKeys.clear()
                   selectionMode = false
-                }
-              }
-            },
-          ) {
-            Text("Delete", color = Color.White)
-          }
-        },
-      )
-    }
-  }
-}
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun MediaViewerScreen(
-  item: MediaItem,
-  viewModel: MainViewModel,
-  onBack: () -> Unit,
-) {
-  val context = LocalContext.current
-  val scope = rememberCoroutineScope()
-  var showInfo by remember { mutableStateOf(false) }
-  var showDeleteConfirm by remember { mutableStateOf(false) }
-  var pendingConsentItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-
-  val deleteConsentLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.StartIntentSenderForResult(),
-  ) { result ->
-    val approved = result.resultCode == Activity.RESULT_OK
-    viewModel.finishConsentDelete(pendingConsentItems, approved)
-    pendingConsentItems = emptyList()
-    if (approved) {
-      onBack()
-    }
-  }
-
-  Scaffold(
-    topBar = {
-      TopAppBar(
-        title = { Text(item.displayName, maxLines = 1) },
-        navigationIcon = {
-          IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-          }
-        },
-        actions = {
-          IconButton(onClick = { showInfo = true }) {
-            Icon(Icons.Default.Info, contentDescription = "Info")
-          }
-          IconButton(onClick = {
-            val intent = Intent(Intent.ACTION_SEND).apply {
-              type = if (item.isVideo) "video/mp4" else "image/jpeg"
-              putExtra(Intent.EXTRA_STREAM, Uri.parse(item.uriString))
-              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(Intent.createChooser(intent, "Share Media"))
-          }) {
-            Icon(Icons.Default.Share, contentDescription = "Share")
-          }
-          IconButton(onClick = { showDeleteConfirm = true }) {
-            Icon(Icons.Default.Delete, contentDescription = "Delete")
-          }
-        },
-      )
-    },
-  ) { padding ->
-    Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-      Box(
-        modifier = Modifier.weight(1f).fillMaxWidth().background(Color.Black),
-        contentAlignment = Alignment.Center,
-      ) {
-        if (!item.isVideo) {
-          Image(
-            painter = rememberAsyncImagePainter(Uri.parse(item.uriString)),
-            contentDescription = item.displayName,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize(),
-          )
-        } else {
-          AndroidView(
-            factory = { ctx ->
-              VideoView(ctx).apply {
-                setVideoURI(Uri.parse(item.uriString))
-                val controller = MediaController(ctx)
-                controller.setAnchorView(this)
-                setMediaController(controller)
-                start()
-              }
-            },
-            modifier = Modifier.fillMaxSize(),
-          )
-        }
-      }
-
-      if (item.latitude != null && item.longitude != null) {
-        Card(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
-          Row(
-            modifier = Modifier.padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text("Photo Location", fontWeight = FontWeight.Bold)
-              Text("${item.latitude}, ${item.longitude}", style = MaterialTheme.typography.bodySmall)
-              if (item.addressHint.isNotBlank()) {
-                Text(item.addressHint, style = MaterialTheme.typography.bodySmall, maxLines = 2)
-              }
-            }
-            Button(onClick = {
-              val geoUri = Uri.parse("geo:${item.latitude},${item.longitude}?q=${item.latitude},${item.longitude}")
-              context.startActivity(Intent(Intent.ACTION_VIEW, geoUri))
-            }) {
-              Text("Open Maps")
-            }
-          }
-        }
-      }
-    }
-
-    if (showInfo) {
-      val dateStr = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.getDefault()).format(Date(item.dateAddedSec * 1000L))
-      AlertDialog(
-        onDismissRequest = { showInfo = false },
-        title = { Text("Media Details") },
-        text = {
-          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Name: ${item.displayName}")
-            Text("Folder: ${item.folderName}")
-            Text("Resolution: ${item.width} × ${item.height}")
-            Text("Size: ${item.sizeBytes / 1024} KB")
-            Text("Captured: $dateStr")
-            if (item.latitude != null) Text("Coordinates: ${item.latitude}, ${item.longitude}")
-          }
-        },
-        confirmButton = {
-          TextButton(onClick = { showInfo = false }) { Text("Close") }
-        },
-      )
-    }
-
-    if (showDeleteConfirm) {
-      AlertDialog(
-        onDismissRequest = { showDeleteConfirm = false },
-        title = { Text("Delete Media?") },
-        text = { Text("Permanently delete ${item.displayName} from your device?") },
-        dismissButton = {
-          TextButton(onClick = { showDeleteConfirm = false }) {
-            Text("Cancel")
-          }
-        },
-        confirmButton = {
-          Button(
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
-            onClick = {
-              showDeleteConfirm = false
-              scope.launch {
-                val res = viewModel.deleteMediaBatch(listOf(item))
-                if (res.systemConsentIntentSender != null) {
-                  pendingConsentItems = res.pendingItems
-                  deleteConsentLauncher.launch(
-                    IntentSenderRequest.Builder(res.systemConsentIntentSender).build(),
-                  )
-                } else if (item.uriString in res.deletedUris) {
-                  onBack()
                 }
               }
             },
