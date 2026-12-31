@@ -8,10 +8,16 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.DngCreator
+import android.hardware.camera2.TotalCaptureResult
+import android.location.Location
+import android.media.Image
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -490,9 +496,88 @@ object StampBitmapRenderer {
       isFrontCamera = isFrontCamera,
       deviceStepDeg = deviceStepDeg,
       originalExif = originalExif,
+      rawOriginalFile = rawFile,
     )
     rawFile.delete()
     savedUri
+  }
+
+  /**
+   * Saves a true sensor RAW DNG file alongside the standard JPEG evidence photo when the active
+   * camera/lens exposes [CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW].
+   *
+   * Fails gracefully (returns `null` and removes any pending MediaStore entry) if the device or
+   * lens does not support `RAW_SENSOR` or if DNG encoding fails, so normal JPEG capture is never
+   * interrupted. The caller retains ownership of [rawImage] and is responsible for closing it.
+   */
+  suspend fun saveRawDngIfSupported(
+    context: Context,
+    characteristics: CameraCharacteristics,
+    captureResult: TotalCaptureResult,
+    rawImage: Image,
+    baseName: String,
+    folderName: String,
+    resolvedLoc: ResolvedStampLocation? = null,
+    altitudeMeters: Double = 0.0,
+    orientationDeg: Int = 0,
+  ): Uri? = withContext(Dispatchers.IO) {
+    val hasRawCap = characteristics
+      .get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+      ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true
+    if (!hasRawCap || rawImage.format != ImageFormat.RAW_SENSOR) return@withContext null
+
+    val exifOrientation = when (((orientationDeg % 360) + 360) % 360) {
+      90 -> ExifInterface.ORIENTATION_ROTATE_90
+      180 -> ExifInterface.ORIENTATION_ROTATE_180
+      270 -> ExifInterface.ORIENTATION_ROTATE_270
+      else -> ExifInterface.ORIENTATION_NORMAL
+    }
+
+    val relPath = resolveMediaRelativePath(folderName)
+    val displayName = "${baseName}_RAW.dng"
+    val resolver = context.contentResolver
+    val values = ContentValues().apply {
+      put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+      put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
+      put(MediaStore.Images.Media.RELATIVE_PATH, relPath)
+      put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+
+    var insertedUri: Uri? = null
+    runCatching {
+      val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        ?: return@withContext null
+      insertedUri = uri
+
+      val dngCreator = DngCreator(characteristics, captureResult)
+      try {
+        dngCreator.setOrientation(exifOrientation)
+        if (resolvedLoc != null && (resolvedLoc.latitude != 0.0 || resolvedLoc.longitude != 0.0)) {
+          val loc = Location("gps").apply {
+            latitude = resolvedLoc.latitude
+            longitude = resolvedLoc.longitude
+            altitude = altitudeMeters
+          }
+          dngCreator.setLocation(loc)
+          if (resolvedLoc.fullAddress.isNotBlank()) {
+            dngCreator.setDescription(resolvedLoc.fullAddress)
+          }
+        }
+        resolver.openOutputStream(uri)?.use { out ->
+          dngCreator.writeImage(out, rawImage)
+        } ?: error("Failed to open output stream for DNG")
+      } finally {
+        dngCreator.close()
+      }
+
+      values.clear()
+      values.put(MediaStore.Images.Media.IS_PENDING, 0)
+      resolver.update(uri, values, null, null)
+      uri
+    }.getOrElse {
+      insertedUri?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
+      null
+    }
   }
 
   suspend fun processAndSaveVideoSnapshot(
@@ -543,6 +628,7 @@ object StampBitmapRenderer {
     isFrontCamera: Boolean,
     deviceStepDeg: Int,
     originalExif: ExifInterface?,
+    rawOriginalFile: File? = null,
   ): Uri? {
     var oriented = initialBitmap
 
@@ -595,17 +681,29 @@ object StampBitmapRenderer {
     )
 
     if (settings.saveOriginalPhoto) {
-      saveBitmapToMediaStore(
-        context = context,
-        bitmap = oriented,
-        displayName = "${baseName}_ORIG.jpg",
-        folderName = settings.activeFolderName,
-        quality = settings.photoQuality,
-        qualityPercent = settings.effectiveJpegQuality,
-        resolvedLoc = resolvedLoc,
-        altitude = live.altitudeMeters,
-        originalExif = originalExif,
-      )
+      val origDisplayName = "${baseName}_RAW_ORIG.jpg"
+      if (rawOriginalFile != null && rawOriginalFile.exists()) {
+        saveRawOriginalFileToMediaStore(
+          context = context,
+          sourceFile = rawOriginalFile,
+          displayName = origDisplayName,
+          folderName = settings.activeFolderName,
+          resolvedLoc = resolvedLoc,
+          altitude = live.altitudeMeters,
+        )
+      } else {
+        saveBitmapToMediaStore(
+          context = context,
+          bitmap = oriented,
+          displayName = origDisplayName,
+          folderName = settings.activeFolderName,
+          quality = settings.photoQuality,
+          qualityPercent = settings.effectiveJpegQuality,
+          resolvedLoc = resolvedLoc,
+          altitude = live.altitudeMeters,
+          originalExif = originalExif,
+        )
+      }
     }
 
     val mapThumb = if (settings.stampConfig.showMap && settings.stampConfig.template !in setOf(StampTemplateType.QR_CODE, StampTemplateType.NAVIGATION_COMPASS)) {
@@ -683,6 +781,78 @@ object StampBitmapRenderer {
     return filtered
   }
 
+  private fun resolveMediaRelativePath(folderName: String): String {
+    val safeFolder = folderName.ifBlank { "DeshantarCam" }
+    return if (safeFolder == "DeshantarCam" || safeFolder == "GPS Map Camera") {
+      "${Environment.DIRECTORY_PICTURES}/DeshantarCam"
+    } else {
+      "${Environment.DIRECTORY_PICTURES}/DeshantarCam/$safeFolder"
+    }
+  }
+
+  /**
+   * Copies the untouched camera JPEG directly to MediaStore (no pixel re-encoding or stamp)
+   * with the `_RAW_ORIG` suffix while preserving original EXIF tags and enriching GPS metadata
+   * if missing. Fails gracefully returning `null` so the stamped evidence photo is still saved.
+   */
+  private fun saveRawOriginalFileToMediaStore(
+    context: Context,
+    sourceFile: File,
+    displayName: String,
+    folderName: String,
+    resolvedLoc: ResolvedStampLocation,
+    altitude: Double,
+    timestampMs: Long = System.currentTimeMillis(),
+  ): Uri? {
+    val tempCopy = File(context.cacheDir, "tmp_orig_$displayName")
+    val resolver = context.contentResolver
+    var insertedUri: Uri? = null
+    return runCatching {
+      sourceFile.inputStream().use { src ->
+        FileOutputStream(tempCopy).use { dst -> src.copyTo(dst) }
+      }
+
+      // Losslessly enrich GPS/description EXIF tags without touching any original camera tags
+      runCatching {
+        val targetExif = ExifInterface(tempCopy.absolutePath)
+        if (targetExif.latLong == null && (resolvedLoc.latitude != 0.0 || resolvedLoc.longitude != 0.0)) {
+          targetExif.setLatLong(resolvedLoc.latitude, resolvedLoc.longitude)
+          targetExif.setAltitude(altitude)
+          val stampDate = Date(timestampMs)
+          val utcFmt = SimpleDateFormat("yyyy:MM:dd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+          val utcTimeFmt = SimpleDateFormat("HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+          targetExif.setAttribute(ExifInterface.TAG_GPS_DATESTAMP, utcFmt.format(stampDate))
+          targetExif.setAttribute(ExifInterface.TAG_GPS_TIMESTAMP, utcTimeFmt.format(stampDate))
+        }
+        if (targetExif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION).isNullOrBlank() && resolvedLoc.fullAddress.isNotBlank()) {
+          targetExif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, resolvedLoc.fullAddress)
+        }
+        targetExif.saveAttributes()
+      }
+
+      val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+        put(MediaStore.Images.Media.RELATIVE_PATH, resolveMediaRelativePath(folderName))
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+      }
+      val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+      insertedUri = uri
+      resolver.openOutputStream(uri)?.use { dst ->
+        tempCopy.inputStream().use { src -> src.copyTo(dst) }
+      } ?: error("Failed to open output stream for original photo")
+      values.clear()
+      values.put(MediaStore.Images.Media.IS_PENDING, 0)
+      resolver.update(uri, values, null, null)
+      uri
+    }.getOrElse {
+      insertedUri?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
+      null
+    }.also {
+      runCatching { tempCopy.delete() }
+    }
+  }
+
   private fun saveBitmapToMediaStore(
     context: Context,
     bitmap: Bitmap,
@@ -735,12 +905,7 @@ object StampBitmapRenderer {
       targetExif.saveAttributes()
     }
 
-    val safeFolder = folderName.ifBlank { "DeshantarCam" }
-    val relPath = if (safeFolder == "DeshantarCam" || safeFolder == "GPS Map Camera") {
-      "${Environment.DIRECTORY_PICTURES}/DeshantarCam"
-    } else {
-      "${Environment.DIRECTORY_PICTURES}/DeshantarCam/$safeFolder"
-    }
+    val relPath = resolveMediaRelativePath(folderName)
 
     val values = ContentValues().apply {
       put(MediaStore.Images.Media.DISPLAY_NAME, displayName)

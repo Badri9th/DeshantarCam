@@ -101,6 +101,7 @@ import com.fieldcam.gpsmapcamera.data.DeviceCameraSpecs
 import com.fieldcam.gpsmapcamera.data.FileNameBuilder
 import com.fieldcam.gpsmapcamera.model.AccentColorOption
 import com.fieldcam.gpsmapcamera.model.CameraAspectRatio
+import com.fieldcam.gpsmapcamera.model.CameraExtensionMode
 import com.fieldcam.gpsmapcamera.model.NotePreset
 import com.fieldcam.gpsmapcamera.model.PhotoQuality
 import com.fieldcam.gpsmapcamera.model.ThemeMode
@@ -157,6 +158,15 @@ fun SettingsScreen(
   var inspectFrontLens by remember { mutableStateOf(false) }
   val cameraSpecs by produceState<DeviceCameraSpecs?>(initialValue = null, key1 = inspectFrontLens) {
     value = CameraCapabilitiesHelper.queryDeviceCameraSpecs(context, inspectFrontLens)
+  }
+  val rawSupportedOnInspectedLens = remember(context, inspectFrontLens) {
+    CameraCapabilitiesHelper.supportsRawCapture(context, inspectFrontLens)
+  }
+  val hdr10BitBackSupported = remember(context) {
+    CameraCapabilitiesHelper.isHdr10BitVideoSupported(context, false)
+  }
+  val hdr10BitFrontSupported = remember(context) {
+    CameraCapabilitiesHelper.isHdr10BitVideoSupported(context, true)
   }
 
   val pendingUpdate = updateState.availableUpdate
@@ -386,6 +396,19 @@ fun SettingsScreen(
             )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            SheetSwitchRow(
+              title = "RAW / DNG Capture (Pro)",
+              checked = settings.rawCaptureEnabled,
+              subtitle = if (rawSupportedOnInspectedLens) {
+                "RAW_SENSOR supported on this lens • DNG helper armed alongside JPEG"
+              } else {
+                "Not supported on this lens • falls back gracefully to JPEG"
+              },
+            ) { v ->
+              viewModel.updateSettings { it.copy(rawCaptureEnabled = v) }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               FilterChip(
                 selected = !inspectFrontLens,
@@ -453,6 +476,19 @@ fun SettingsScreen(
             SheetSwitchRow("Video Stabilization (EIS/OIS)", settings.videoStabilizationEnabled) { v ->
               viewModel.updateSettings { it.copy(videoStabilizationEnabled = v) }
             }
+            val hdrStatus = when {
+              hdr10BitBackSupported && hdr10BitFrontSupported -> "Supported on back & front cameras (HLG 10-bit)"
+              hdr10BitBackSupported -> "Supported on back camera (HLG 10-bit)"
+              hdr10BitFrontSupported -> "Supported on front camera (HLG 10-bit)"
+              else -> "Not supported on this device • falls back to SDR"
+            }
+            SheetSwitchRow(
+              title = "10-bit HDR Video (HLG)",
+              checked = settings.hdrVideoEnabled,
+              subtitle = hdrStatus,
+            ) { v ->
+              viewModel.updateSettings { it.copy(hdrVideoEnabled = v) }
+            }
           }
 
           SettingsSheet.CONTROLS -> {
@@ -474,6 +510,16 @@ fun SettingsScreen(
                   selected = settings.volumeButtonAction == va,
                   onClick = { viewModel.updateSettings { it.copy(volumeButtonAction = va) } },
                   label = { Text(va.label) },
+                )
+              }
+            }
+            Text("Hardware Scene Mode", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              CameraExtensionMode.entries.forEach { mode ->
+                FilterChip(
+                  selected = settings.extensionMode == mode,
+                  onClick = { viewModel.updateSettings { it.copy(extensionMode = mode) } },
+                  label = { Text(mode.label) },
                 )
               }
             }
@@ -1314,6 +1360,11 @@ private fun buildCurrentVersionNotes(versionName: String, isBeta: Boolean): Stri
 $header
 
 ### New Features
+- True physical multi-lens enumeration with optical multiplier chips and per-lens Pro ISO/shutter/focus ranges.
+- Dual-save original evidence (`_RAW_ORIG.jpg`) preserving untouched original JPEG & EXIF alongside stamped photos, plus Camera2 `DngCreator` RAW/DNG helper (`RAW / DNG Capture (Pro)` toggle).
+- 10-bit HDR Video (`HLG_10_BIT`) toggle with automatic capability detection and safe SDR fallback.
+- Hardware Scene Mode chips (`Off`, `Auto`, `Night`, `HDR`) wired via Camera2 `CONTROL_SCENE_MODE` hints.
+- Map UX polish: zoom-aware photo marker clustering, chronological route polylines, and free pan/zoom with manual re-center button.
 - App icon badge added next to the DeshantarCam watermark on live & rendered GPS stamps.
 - Live auto-metered ISO, Shutter, and Focus readouts in Pro mode + Video Stabilization (EIS/OIS) toggle.
 - Active offline map region pre-downloader (zooms 14–16, 2,500-tile cache) in Map Data & Locations.
@@ -1325,12 +1376,14 @@ $header
 - Support the Developer buttons in About (Buy Me A Chai & Ko-fi).
 
 ### Improvements
+- Async ordered `SettingsRepository` persistence moved off the main thread onto `Dispatchers.IO`.
+- Decomposed reusable camera overlay widgets into `CameraOverlayWidgets.kt` (preserving landscape `rotateLayout` behavior).
 - Hardened in-app updater with SHA-256 checksum verification, APK package/version validation, stale APK cleanup, Retry, and Open in Browser fallback.
 - Live GPS stamp stays behind the Pro radial dial and zoom wheel overlay.
-- Removed duplicate Beta Updates toggle from main Settings screen (kept inside App Updates).
 - Upgraded KML/KMZ export schema, UTF-8 BOM CSV export, and `.gmc` v2 encrypted backups (`GMCB2`).
 
 ### Bug Fixes
+- Stopped forced map re-centering during live GPS updates in Location & Photo Map screens.
 - Unified EV control to a single source of truth (`proState.evIndex`) and reset Pro state on lens switch.
 - Properly recycled video overlay bitmaps and stabilized viewer/location route navigation.
 """.trimIndent()
@@ -1356,6 +1409,7 @@ private fun SheetHeader(title: String, subtitle: String) {
 private fun SheetSwitchRow(
   title: String,
   checked: Boolean,
+  subtitle: String? = null,
   onCheckedChange: (Boolean) -> Unit,
 ) {
   Row(
@@ -1365,9 +1419,18 @@ private fun SheetSwitchRow(
       .clickable { onCheckedChange(!checked) }
       .padding(vertical = 4.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceBetween,
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+    Column(modifier = Modifier.weight(1f)) {
+      Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+      if (!subtitle.isNullOrBlank()) {
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
     Switch(checked = checked, onCheckedChange = onCheckedChange)
   }
 }

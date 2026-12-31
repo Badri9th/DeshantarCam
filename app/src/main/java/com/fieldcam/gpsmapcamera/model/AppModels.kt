@@ -167,6 +167,14 @@ enum class CameraFilter(val label: String) {
 }
 
 @Serializable
+enum class CameraExtensionMode(val label: String) {
+  NONE("Off"),
+  AUTO("Auto"),
+  NIGHT("Night"),
+  HDR("HDR"),
+}
+
+@Serializable
 enum class FileNameTokenType(val label: String) {
   DATE_TIME("Date & Time"),
   SEQUENCE("Sequence #"),
@@ -386,6 +394,11 @@ data class AppSettings(
   val qrScanEnabled: Boolean = false,
   val videoWithVoice: Boolean = true,
   val videoStabilizationEnabled: Boolean = true,
+  val rawCaptureEnabled: Boolean = false,
+  val hdrVideoEnabled: Boolean = false,
+  val extensionMode: CameraExtensionMode = CameraExtensionMode.NONE,
+  val selectedLensId: String? = null,
+  val showMapRoutePolylines: Boolean = true,
   val hasCompletedOnboarding: Boolean = false,
   val autoCheckUpdates: Boolean = true,
   val includeBetaUpdates: Boolean = false,

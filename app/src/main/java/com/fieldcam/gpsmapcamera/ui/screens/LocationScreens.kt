@@ -39,6 +39,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -320,41 +321,81 @@ fun LocationScreen(
       }
 
       item {
+        var hasCenteredInitially by remember { mutableStateOf(false) }
+        var recenterOnLiveSeq by remember { mutableIntStateOf(0) }
+        var lastHandledRecenterSeq by remember { mutableIntStateOf(0) }
+
         Card(modifier = Modifier.fillMaxWidth().height(210.dp)) {
-          AndroidView(
-            factory = { ctx ->
-              Configuration.getInstance().userAgentValue = ctx.packageName
-              MapView(ctx).apply {
-                setTileSource(TileSourceFactory.MAPNIK)
-                setMultiTouchControls(true)
-                controller.setZoom(15.5)
-                setOnTouchListener { v, event ->
-                  when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
-                      v.parent?.requestDisallowInterceptTouchEvent(true)
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                      v.parent?.requestDisallowInterceptTouchEvent(false)
+          Box(modifier = Modifier.fillMaxSize()) {
+            AndroidView(
+              factory = { ctx ->
+                Configuration.getInstance().userAgentValue = ctx.packageName
+                MapView(ctx).apply {
+                  setTileSource(TileSourceFactory.MAPNIK)
+                  setMultiTouchControls(true)
+                  controller.setZoom(15.5)
+                  setOnTouchListener { v, event ->
+                    when (event.actionMasked) {
+                      MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                    false
                   }
-                  false
                 }
-              }
-            },
-            update = { map ->
-              if (live.hasFix) {
-                val pt = GeoPoint(live.latitude, live.longitude)
-                map.controller.setCenter(pt)
-                map.overlays.removeAll { it is Marker }
-                val marker = Marker(map).apply {
-                  position = pt
-                  title = live.shortAddress.ifBlank { "Current GPS" }
-                  setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+              },
+              update = { map ->
+                if (live.hasFix) {
+                  val pt = GeoPoint(live.latitude, live.longitude)
+                  val existingMarker = map.overlays.firstOrNull { it is Marker } as? Marker
+                  if (existingMarker != null) {
+                    existingMarker.position = pt
+                    existingMarker.title = live.shortAddress.ifBlank { "Current GPS" }
+                  } else {
+                    val marker = Marker(map).apply {
+                      position = pt
+                      title = live.shortAddress.ifBlank { "Current GPS" }
+                      setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    }
+                    map.overlays.add(marker)
+                  }
+                  if (!hasCenteredInitially) {
+                    hasCenteredInitially = true
+                    lastHandledRecenterSeq = recenterOnLiveSeq
+                    map.controller.setCenter(pt)
+                  } else if (lastHandledRecenterSeq != recenterOnLiveSeq) {
+                    lastHandledRecenterSeq = recenterOnLiveSeq
+                    map.controller.animateTo(pt)
+                  }
+                  map.invalidate()
                 }
-                map.overlays.add(marker)
-                map.invalidate()
-              }
-            },
-            modifier = Modifier.fillMaxSize(),
-          )
+              },
+              modifier = Modifier.fillMaxSize(),
+            )
+
+            SmallFloatingActionButton(
+              onClick = {
+                if (live.hasFix) {
+                  recenterOnLiveSeq++
+                } else {
+                  viewModel.locationManager.refreshOnce()
+                }
+              },
+              containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+              contentColor = if (live.hasFix) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(8.dp)
+                .size(40.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Default.MyLocation,
+                contentDescription = "Center on live GPS",
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
         }
       }
 

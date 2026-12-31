@@ -5,6 +5,10 @@ import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.widget.MediaController
 import android.widget.VideoView
@@ -60,6 +64,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircleFilled
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -75,6 +80,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -124,10 +130,17 @@ import com.fieldcam.gpsmapcamera.stamp.StampBitmapRenderer
 import com.fieldcam.gpsmapcamera.ui.MainViewModel
 import kotlinx.coroutines.launch
 import org.osmdroid.config.Configuration
+import org.osmdroid.events.MapListener
+import org.osmdroid.events.ScrollEvent
+import org.osmdroid.events.ZoomEvent
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polyline
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -987,6 +1000,92 @@ fun MediaViewerScreen(
   }
 }
 
+private data class PhotoCluster(
+  val items: List<MediaItem>,
+  val centerLat: Double,
+  val centerLng: Double,
+)
+
+private fun clusterThresholdMeters(zoomLevel: Int): Float {
+  if (zoomLevel >= 19) return 0f
+  val metersPerTileAtEquator = 40_075_000.0 / 2.0.pow(zoomLevel.coerceIn(1, 20))
+  return (metersPerTileAtEquator * 0.20).toFloat().coerceAtLeast(15f)
+}
+
+private fun clusterMediaItems(items: List<MediaItem>, zoomLevel: Int): List<PhotoCluster> {
+  val threshold = clusterThresholdMeters(zoomLevel)
+  if (threshold <= 0f || items.size <= 1) {
+    return items.mapNotNull { item ->
+      val lat = item.latitude ?: return@mapNotNull null
+      val lng = item.longitude ?: return@mapNotNull null
+      PhotoCluster(listOf(item), lat, lng)
+    }
+  }
+  val clusters = mutableListOf<MutableList<MediaItem>>()
+  val centers = mutableListOf<Pair<Double, Double>>()
+  for (item in items) {
+    val lat = item.latitude ?: continue
+    val lng = item.longitude ?: continue
+    val idx = centers.indexOfFirst { (cLat, cLng) ->
+      CoordinateConverter.distanceMeters(cLat, cLng, lat, lng) <= threshold
+    }
+    if (idx >= 0) {
+      val group = clusters[idx]
+      group.add(item)
+      val n = group.size.toDouble()
+      val (oldLat, oldLng) = centers[idx]
+      centers[idx] = ((oldLat * (n - 1) + lat) / n) to ((oldLng * (n - 1) + lng) / n)
+    } else {
+      clusters.add(mutableListOf(item))
+      centers.add(lat to lng)
+    }
+  }
+  return clusters.mapIndexed { i, group ->
+    PhotoCluster(group, centers[i].first, centers[i].second)
+  }
+}
+
+private fun createClusterIcon(
+  context: android.content.Context,
+  count: Int,
+): BitmapDrawable {
+  val density = context.resources.displayMetrics.density
+  val diameterDp = when {
+    count >= 100 -> 46f
+    count >= 10 -> 42f
+    else -> 38f
+  }
+  val sizePx = (diameterDp * density).roundToInt().coerceAtLeast(48)
+  val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+  val canvas = Canvas(bitmap)
+  val cx = sizePx / 2f
+  val cy = sizePx / 2f
+  val radius = sizePx / 2f - 2f * density
+
+  val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = if (count >= 10) android.graphics.Color.parseColor("#0369A1") else android.graphics.Color.parseColor("#0284C7")
+    style = Paint.Style.FILL
+  }
+  val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = android.graphics.Color.WHITE
+    style = Paint.Style.STROKE
+    strokeWidth = 2.5f * density
+  }
+  val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = android.graphics.Color.WHITE
+    textSize = (if (count >= 100) 12f else 13f) * density
+    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    textAlign = Paint.Align.CENTER
+  }
+
+  canvas.drawCircle(cx, cy, radius, fillPaint)
+  canvas.drawCircle(cx, cy, radius, strokePaint)
+  val label = if (count > 99) "99+" else count.toString()
+  val textY = cy - (textPaint.descent() + textPaint.ascent()) / 2f
+  canvas.drawText(label, cx, textY, textPaint)
+  return BitmapDrawable(context.resources, bitmap)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhotoMapScreen(
@@ -995,9 +1094,21 @@ fun PhotoMapScreen(
   onOpenViewer: (MediaItem) -> Unit,
 ) {
   val context = LocalContext.current
+  val settings by viewModel.settings.collectAsState()
   val items by viewModel.mediaItems.collectAsState()
-  val geotagged = remember(items) { items.filter { it.latitude != null && it.longitude != null } }
+  val geotagged = remember(items) {
+    items
+      .filter { it.latitude != null && it.longitude != null }
+      .sortedBy { it.dateAddedSec }
+  }
+  var showRoute by remember { mutableStateOf(settings.showMapRoutePolylines) }
   var selectedPhoto by remember { mutableStateOf<MediaItem?>(null) }
+  var hasCenteredInitially by remember { mutableStateOf(false) }
+  var clusterZoomLevel by remember { mutableIntStateOf(13) }
+  val clusterIconCache = remember { mutableMapOf<Int, BitmapDrawable>() }
+  val clusters = remember(geotagged, clusterZoomLevel) {
+    clusterMediaItems(geotagged, clusterZoomLevel)
+  }
 
   Scaffold(
     topBar = {
@@ -1019,31 +1130,154 @@ fun PhotoMapScreen(
             setTileSource(TileSourceFactory.MAPNIK)
             setMultiTouchControls(true)
             controller.setZoom(13.0)
+            addMapListener(object : MapListener {
+              override fun onScroll(event: ScrollEvent?): Boolean = false
+              override fun onZoom(event: ZoomEvent?): Boolean {
+                val z = (event?.zoomLevel ?: zoomLevelDouble).roundToInt()
+                if (z != clusterZoomLevel) {
+                  clusterZoomLevel = z
+                }
+                return false
+              }
+            })
           }
         },
         update = { map ->
           map.overlays.clear()
-          geotagged.forEach { item ->
-            val lat = item.latitude ?: return@forEach
-            val lng = item.longitude ?: return@forEach
-            val marker = Marker(map).apply {
-              position = GeoPoint(lat, lng)
-              title = item.displayName
-              setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-              setOnMarkerClickListener { _, _ ->
-                selectedPhoto = item
-                true
+
+          if (showRoute && geotagged.size >= 2) {
+            val routePoints = geotagged.mapNotNull { item ->
+              val lat = item.latitude ?: return@mapNotNull null
+              val lng = item.longitude ?: return@mapNotNull null
+              GeoPoint(lat, lng)
+            }
+            if (routePoints.size >= 2) {
+              val routeLine = Polyline(map).apply {
+                setPoints(routePoints)
+                outlinePaint.color = android.graphics.Color.parseColor("#0284C7")
+                outlinePaint.strokeWidth = 3.5f * map.context.resources.displayMetrics.density
+                outlinePaint.strokeCap = Paint.Cap.ROUND
+                outlinePaint.strokeJoin = Paint.Join.ROUND
+                outlinePaint.isAntiAlias = true
+                infoWindow = null
+              }
+              map.overlays.add(routeLine)
+            }
+          }
+
+          clusters.forEach { cluster ->
+            if (cluster.items.size == 1) {
+              val item = cluster.items.first()
+              val marker = Marker(map).apply {
+                position = GeoPoint(cluster.centerLat, cluster.centerLng)
+                title = item.displayName
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                setOnMarkerClickListener { _, _ ->
+                  selectedPhoto = item
+                  true
+                }
+              }
+              map.overlays.add(marker)
+            } else {
+              val count = cluster.items.size
+              val hasVideos = cluster.items.any { it.isVideo }
+              val marker = Marker(map).apply {
+                position = GeoPoint(cluster.centerLat, cluster.centerLng)
+                title = if (hasVideos) "$count items" else "$count photos"
+                icon = clusterIconCache.getOrPut(count) { createClusterIcon(map.context, count) }
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                infoWindow = null
+                setOnMarkerClickListener { _, mapView ->
+                  val targetZoom = (mapView.zoomLevelDouble + 2.0).coerceAtMost(mapView.maxZoomLevel)
+                  if (mapView.zoomLevelDouble < mapView.maxZoomLevel - 0.5) {
+                    selectedPhoto = null
+                    mapView.controller.animateTo(
+                      GeoPoint(cluster.centerLat, cluster.centerLng),
+                      targetZoom,
+                      300L,
+                    )
+                  } else {
+                    selectedPhoto = cluster.items.last()
+                  }
+                  true
+                }
+              }
+              map.overlays.add(marker)
+            }
+          }
+
+          if (!hasCenteredInitially && geotagged.isNotEmpty()) {
+            hasCenteredInitially = true
+            val latest = geotagged.last()
+            val latestLat = latest.latitude
+            val latestLng = latest.longitude
+            if (latestLat != null && latestLng != null) {
+              if (geotagged.size == 1) {
+                map.controller.setZoom(15.0)
+                map.controller.setCenter(GeoPoint(latestLat, latestLng))
+                clusterZoomLevel = 15
+              } else {
+                val points = geotagged.mapNotNull { item ->
+                  val lat = item.latitude ?: return@mapNotNull null
+                  val lng = item.longitude ?: return@mapNotNull null
+                  GeoPoint(lat, lng)
+                }
+                map.controller.setCenter(GeoPoint(latestLat, latestLng))
+                val box = BoundingBox.fromGeoPointsSafe(points)
+                if (box.latitudeSpan > 0.0001 || box.longitudeSpan > 0.0001) {
+                  map.post {
+                    if (map.width > 0 && map.height > 0) {
+                      runCatching {
+                        map.zoomToBoundingBox(box, false, (48 * map.context.resources.displayMetrics.density).roundToInt())
+                        val z = map.zoomLevelDouble.roundToInt()
+                        if (z != clusterZoomLevel) clusterZoomLevel = z
+                      }
+                    }
+                  }
+                }
               }
             }
-            map.overlays.add(marker)
-          }
-          geotagged.firstOrNull()?.let { first ->
-            map.controller.setCenter(GeoPoint(first.latitude!!, first.longitude!!))
           }
           map.invalidate()
         },
         modifier = Modifier.fillMaxSize(),
       )
+
+      if (geotagged.size >= 2) {
+        FilterChip(
+          selected = showRoute,
+          onClick = { showRoute = !showRoute },
+          label = { Text("Route", fontSize = 12.sp) },
+          leadingIcon = {
+            Icon(
+              imageVector = Icons.Default.Route,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
+          colors = FilterChipDefaults.filterChipColors(
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.96f),
+          ),
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(12.dp),
+        )
+      }
+
+      if (geotagged.isEmpty()) {
+        Card(
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(16.dp),
+        ) {
+          Text(
+            text = "No geotagged photos or videos found yet.",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+          )
+        }
+      }
 
       selectedPhoto?.let { photo ->
         val thumb by produceState<Bitmap?>(initialValue = null, key1 = photo.uriString) {

@@ -21,7 +21,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+data class PhysicalLensInfo(
+  val id: String,
+  val label: String, // e.g. "0.6x", "1x", "2x", "Macro"
+  val opticalMultiplier: Float,
+  val focalLengthMm: Float,
+  val minFocusDiopters: Float,
+  val isoRange: IntRange,
+  val shutterRangeNs: LongRange,
+  val isUltraWide: Boolean,
+  val isTelephoto: Boolean,
+  val isMacro: Boolean,
+  val supportsRawDng: Boolean,
+)
 
 data class PhotoResolutionOption(
   val key: String,
@@ -205,6 +220,264 @@ object CameraCapabilitiesHelper {
       ?: ranges.filter { it.upper == desiredFps }.maxByOrNull { it.lower }
       ?: ranges.filter { it.lower <= desiredFps && it.upper >= desiredFps }.maxByOrNull { it.lower }
   }
+
+  private data class LensCandidate(
+    val id: String,
+    val focalLengthMm: Float,
+    val eqFocal35Mm: Float?,
+    val pixelCount: Long,
+    val minFocusDiopters: Float,
+    val isoRange: IntRange,
+    val shutterRangeNs: LongRange,
+    val supportsRawDng: Boolean,
+  )
+
+  private fun formatLensLabel(
+    multiplier: Float,
+    isMacro: Boolean,
+    isUltraWide: Boolean,
+    isTelephoto: Boolean,
+  ): String {
+    if (isMacro && !isUltraWide && !isTelephoto) return "Macro"
+    if (abs(multiplier - 1.0f) < 0.08f) return "1x"
+    val roundedInt = multiplier.roundToInt()
+    return if (multiplier > 1.0f && abs(multiplier - roundedInt) < 0.08f) {
+      "${roundedInt}x"
+    } else {
+      val roundedTenth = (multiplier * 10f).roundToInt() / 10f
+      if (abs(roundedTenth - roundedTenth.roundToInt()) < 0.01f) {
+        "${roundedTenth.roundToInt()}x"
+      } else {
+        String.format(Locale.US, "%.1fx", roundedTenth)
+      }
+    }
+  }
+
+  private fun readLensCandidate(
+    cm: CameraManager,
+    cameraId: String,
+  ): LensCandidate? = runCatching {
+    val chars = cm.getCameraCharacteristics(cameraId)
+    if (chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT) {
+      return@runCatching null
+    }
+    val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+    val isBackwardCompatible = caps == null ||
+      caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)
+    val isDepthOnly = caps != null &&
+      caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT) &&
+      !isBackwardCompatible
+    if (isDepthOnly) return@runCatching null
+
+    val focalLengthMm = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+      ?.firstOrNull { it > 0f }
+      ?: return@runCatching null
+
+    val physicalSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+    val eqFocal35Mm = if (physicalSize != null && physicalSize.width > 0f && physicalSize.height > 0f) {
+      val diagMm = hypot(physicalSize.width.toDouble(), physicalSize.height.toDouble()).toFloat()
+      if (diagMm > 0f) focalLengthMm * (43.2666f / diagMm) else null
+    } else {
+      null
+    }
+
+    val pixelArray = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+    val pixelCount = if (pixelArray != null && pixelArray.width > 0 && pixelArray.height > 0) {
+      pixelArray.width.toLong() * pixelArray.height.toLong()
+    } else {
+      0L
+    }
+
+    val minFocusDiopters = (chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f)
+      .coerceAtLeast(0f)
+
+    val rawIso = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+    val isoRange = if (rawIso != null && rawIso.upper > 0) {
+      val lower = rawIso.lower.coerceAtLeast(1)
+      val upper = rawIso.upper.coerceAtLeast(lower)
+      lower..upper
+    } else {
+      100..3200
+    }
+
+    val rawShutter = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+    val shutterRangeNs = if (rawShutter != null && rawShutter.upper > 0L) {
+      val lower = rawShutter.lower.coerceAtLeast(1L)
+      val upper = rawShutter.upper.coerceAtLeast(lower)
+      lower..upper
+    } else {
+      1_000_000L..1_000_000_000L
+    }
+
+    val supportsRawDng = caps?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true
+
+    LensCandidate(
+      id = cameraId,
+      focalLengthMm = focalLengthMm,
+      eqFocal35Mm = eqFocal35Mm,
+      pixelCount = pixelCount,
+      minFocusDiopters = minFocusDiopters,
+      isoRange = isoRange,
+      shutterRangeNs = shutterRangeNs,
+      supportsRawDng = supportsRawDng,
+    )
+  }.getOrNull()
+
+  @OptIn(ExperimentalCamera2Interop::class)
+  suspend fun enumeratePhysicalBackLenses(
+    context: Context,
+  ): List<PhysicalLensInfo> = withContext(Dispatchers.Default) {
+    runCatching {
+      val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+
+      // Resolve primary logical back camera (preferring CameraX's default back camera).
+      val primaryId = runCatching {
+        val provider = ProcessCameraProvider.getInstance(context).get()
+        val info = provider.availableCameraInfos.firstOrNull {
+          runCatching { CameraSelector.DEFAULT_BACK_CAMERA.filter(listOf(it)).isNotEmpty() }.getOrDefault(false)
+        }
+        info?.let { Camera2CameraInfo.from(it).cameraId }
+      }.getOrNull() ?: cm.cameraIdList
+        .filter { camId ->
+          runCatching {
+            cm.getCameraCharacteristics(camId).get(CameraCharacteristics.LENS_FACING) ==
+              CameraCharacteristics.LENS_FACING_BACK
+          }.getOrDefault(false)
+        }
+        .maxByOrNull { camId ->
+          runCatching {
+            val sz = cm.getCameraCharacteristics(camId).get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+            (sz?.width?.toLong() ?: 0L) * (sz?.height?.toLong() ?: 0L)
+          }.getOrDefault(0L)
+        }
+
+      val primaryChars = primaryId?.let { id ->
+        runCatching { cm.getCameraCharacteristics(id) }.getOrNull()
+      }
+      val primaryCaps = primaryChars?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+      val isLogicalMultiCam = primaryCaps?.contains(
+        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA,
+      ) == true
+      val physicalIds = if (isLogicalMultiCam) {
+        runCatching { primaryChars?.physicalCameraIds }.getOrNull().orEmpty()
+      } else {
+        emptySet()
+      }
+
+      val rawCandidates = if (physicalIds.isNotEmpty()) {
+        physicalIds.mapNotNull { readLensCandidate(cm, it) }
+      } else {
+        emptyList()
+      }.ifEmpty {
+        val allIds = cm.cameraIdList.toList()
+        val backIds = allIds.filter { camId ->
+          runCatching {
+            cm.getCameraCharacteristics(camId).get(CameraCharacteristics.LENS_FACING) ==
+              CameraCharacteristics.LENS_FACING_BACK
+          }.getOrDefault(false)
+        }
+        val targetIds = backIds.ifEmpty {
+          allIds.filter { camId ->
+            runCatching {
+              cm.getCameraCharacteristics(camId).get(CameraCharacteristics.LENS_FACING) !=
+                CameraCharacteristics.LENS_FACING_FRONT
+            }.getOrDefault(false)
+          }
+        }
+        targetIds.mapNotNull { readLensCandidate(cm, it) }
+      }
+
+      if (rawCandidates.isEmpty()) return@runCatching emptyList()
+
+      // Main wide lens reference: largest sensor pixel array, breaking ties closest to ~25mm eq35.
+      val maxPixels = rawCandidates.maxOf { it.pixelCount }
+      val mainCandidate = rawCandidates
+        .filter { it.pixelCount == maxPixels }
+        .minByOrNull { c ->
+          val eq = c.eqFocal35Mm ?: 25f
+          abs(eq - 25f)
+        } ?: rawCandidates.first()
+
+      val mapped = rawCandidates.map { candidate ->
+        val isMain = candidate.id == mainCandidate.id
+        val multiplier = when {
+          isMain -> 1.0f
+          candidate.eqFocal35Mm != null && mainCandidate.eqFocal35Mm != null && mainCandidate.eqFocal35Mm > 0f ->
+            (candidate.eqFocal35Mm / mainCandidate.eqFocal35Mm).coerceIn(0.1f, 30f)
+          mainCandidate.focalLengthMm > 0f ->
+            (candidate.focalLengthMm / mainCandidate.focalLengthMm).coerceIn(0.1f, 30f)
+          else -> 1.0f
+        }
+        val isUltraWide = !isMain && multiplier < 0.85f
+        val isTelephoto = !isMain && multiplier > 1.35f
+        val isMacro = !isMain && (
+          candidate.minFocusDiopters >= 15f ||
+            (candidate.pixelCount in 1L..5_000_000L && candidate.minFocusDiopters >= 8f) ||
+            (candidate.pixelCount in 1L..5_000_000L && !isUltraWide && !isTelephoto && abs(multiplier - 1f) < 0.25f)
+          )
+        val label = formatLensLabel(
+          multiplier = multiplier,
+          isMacro = isMacro,
+          isUltraWide = isUltraWide,
+          isTelephoto = isTelephoto,
+        )
+        Triple(
+          isMain,
+          candidate.pixelCount,
+          PhysicalLensInfo(
+            id = candidate.id,
+            label = label,
+            opticalMultiplier = multiplier,
+            focalLengthMm = candidate.focalLengthMm,
+            minFocusDiopters = candidate.minFocusDiopters,
+            isoRange = candidate.isoRange,
+            shutterRangeNs = candidate.shutterRangeNs,
+            isUltraWide = isUltraWide,
+            isTelephoto = isTelephoto,
+            isMacro = isMacro,
+            supportsRawDng = candidate.supportsRawDng,
+          ),
+        )
+      }
+
+      // Deduplicate identical labels (e.g. logical + standalone duplicate), keeping main/RAW/largest sensor.
+      mapped
+        .groupBy { it.third.label }
+        .values
+        .map { group ->
+          group.maxWith(
+            compareBy<Triple<Boolean, Long, PhysicalLensInfo>>(
+              { it.first },
+              { it.third.supportsRawDng },
+              { it.second },
+            ),
+          ).third
+        }
+        .sortedBy { it.opticalMultiplier }
+    }.getOrDefault(emptyList())
+  }
+
+  fun isHdr10BitVideoSupported(
+    context: Context,
+    isFront: Boolean,
+  ): Boolean = runCatching {
+    val provider = ProcessCameraProvider.getInstance(context).get()
+    val selector = if (isFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+    val camInfo = provider.availableCameraInfos.firstOrNull {
+      runCatching { selector.filter(listOf(it)).isNotEmpty() }.getOrDefault(false)
+    } ?: return@runCatching false
+    val videoCaps = Recorder.getVideoCapabilities(camInfo)
+    DynamicRange.HLG_10_BIT in videoCaps.supportedDynamicRanges
+  }.getOrDefault(false)
+
+  fun supportsRawCapture(
+    context: Context,
+    isFront: Boolean,
+  ): Boolean = runCatching {
+    val chars = findCameraCharacteristics(context, isFront) ?: return@runCatching false
+    val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: return@runCatching false
+    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW in caps
+  }.getOrDefault(false)
 
   suspend fun queryDeviceCameraSpecs(
     context: Context,

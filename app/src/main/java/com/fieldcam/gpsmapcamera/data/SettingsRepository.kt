@@ -5,15 +5,30 @@ import android.content.SharedPreferences
 import com.fieldcam.gpsmapcamera.model.AppSettings
 import com.fieldcam.gpsmapcamera.model.NotePreset
 import com.fieldcam.gpsmapcamera.model.SavedLocation
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
 class SettingsRepository(context: Context) {
+  private sealed interface PersistTask {
+    data class Settings(val value: AppSettings) : PersistTask
+    data class Locations(val value: List<SavedLocation>) : PersistTask
+    data class Notes(val value: List<NotePreset>) : PersistTask
+  }
+
   private val prefs: SharedPreferences =
     context.getSharedPreferences("gps_map_camera_prefs", Context.MODE_PRIVATE)
   private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+  private val stateLock = Any()
+
+  private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val persistChannel = Channel<PersistTask>(Channel.UNLIMITED)
 
   private val _settings = MutableStateFlow(loadSettings())
   val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -23,6 +38,23 @@ class SettingsRepository(context: Context) {
 
   private val _notes = MutableStateFlow(loadNotes())
   val notes: StateFlow<List<NotePreset>> = _notes.asStateFlow()
+
+  init {
+    persistScope.launch {
+      for (task in persistChannel) {
+        runCatching {
+          when (task) {
+            is PersistTask.Settings ->
+              prefs.edit().putString(KEY_SETTINGS, json.encodeToString(task.value)).apply()
+            is PersistTask.Locations ->
+              prefs.edit().putString(KEY_LOCATIONS, json.encodeToString(task.value)).apply()
+            is PersistTask.Notes ->
+              prefs.edit().putString(KEY_NOTES, json.encodeToString(task.value)).apply()
+          }
+        }
+      }
+    }
+  }
 
   private fun loadSettings(): AppSettings {
     val raw = prefs.getString(KEY_SETTINGS, null) ?: return AppSettings()
@@ -43,9 +75,11 @@ class SettingsRepository(context: Context) {
   }
 
   fun updateSettings(transform: (AppSettings) -> AppSettings) {
-    val updated = transform(_settings.value)
-    _settings.value = updated
-    prefs.edit().putString(KEY_SETTINGS, json.encodeToString(updated)).apply()
+    synchronized(stateLock) {
+      val updated = transform(_settings.value)
+      _settings.value = updated
+      persistChannel.trySend(PersistTask.Settings(updated))
+    }
   }
 
   fun incrementFileSequence() {
@@ -63,57 +97,70 @@ class SettingsRepository(context: Context) {
   }
 
   fun addOrUpdateLocation(location: SavedLocation) {
-    val list = _savedLocations.value.toMutableList()
-    val idx = list.indexOfFirst { it.id == location.id }
-    if (idx >= 0) list[idx] = location else list.add(0, location)
-    _savedLocations.value = list
-    prefs.edit().putString(KEY_LOCATIONS, json.encodeToString(list)).apply()
+    synchronized(stateLock) {
+      val list = _savedLocations.value.toMutableList()
+      val idx = list.indexOfFirst { it.id == location.id }
+      if (idx >= 0) list[idx] = location else list.add(0, location)
+      val snapshot = list.toList()
+      _savedLocations.value = snapshot
+      persistChannel.trySend(PersistTask.Locations(snapshot))
+    }
   }
 
   fun deleteLocation(id: String) {
-    val list = _savedLocations.value.filterNot { it.id == id }
-    _savedLocations.value = list
-    prefs.edit().putString(KEY_LOCATIONS, json.encodeToString(list)).apply()
-    if (_settings.value.selectedManualLocationId == id) {
-      updateSettings { it.copy(selectedManualLocationId = null) }
+    synchronized(stateLock) {
+      val list = _savedLocations.value.filterNot { it.id == id }
+      _savedLocations.value = list
+      persistChannel.trySend(PersistTask.Locations(list))
+      if (_settings.value.selectedManualLocationId == id) {
+        updateSettings { it.copy(selectedManualLocationId = null) }
+      }
     }
   }
 
   fun addNote(note: NotePreset) {
-    val list = listOf(note) + _notes.value.filterNot { it.id == note.id }
-    _notes.value = list
-    prefs.edit().putString(KEY_NOTES, json.encodeToString(list)).apply()
+    synchronized(stateLock) {
+      val list = listOf(note) + _notes.value.filterNot { it.id == note.id }
+      _notes.value = list
+      persistChannel.trySend(PersistTask.Notes(list))
+    }
   }
 
   fun deleteNote(id: String) {
-    val list = _notes.value.filterNot { it.id == id }
-    _notes.value = list
-    prefs.edit().putString(KEY_NOTES, json.encodeToString(list)).apply()
+    synchronized(stateLock) {
+      val list = _notes.value.filterNot { it.id == id }
+      _notes.value = list
+      persistChannel.trySend(PersistTask.Notes(list))
+    }
   }
 
   fun mergeBackup(locations: List<SavedLocation>, notes: List<NotePreset>): Pair<Int, Int> {
-    val curLocs = _savedLocations.value.toMutableList()
-    var addedLocs = 0
-    for (loc in locations) {
-      if (curLocs.none { it.id == loc.id || (it.title == loc.title && it.latitude == loc.latitude) }) {
-        curLocs.add(loc)
-        addedLocs++
+    synchronized(stateLock) {
+      val curLocs = _savedLocations.value.toMutableList()
+      var addedLocs = 0
+      for (loc in locations) {
+        if (curLocs.none { it.id == loc.id || (it.title == loc.title && it.latitude == loc.latitude) }) {
+          curLocs.add(loc)
+          addedLocs++
+        }
       }
-    }
-    _savedLocations.value = curLocs
-    prefs.edit().putString(KEY_LOCATIONS, json.encodeToString(curLocs)).apply()
+      val locSnapshot = curLocs.toList()
+      _savedLocations.value = locSnapshot
+      persistChannel.trySend(PersistTask.Locations(locSnapshot))
 
-    val curNotes = _notes.value.toMutableList()
-    var addedNotes = 0
-    for (n in notes) {
-      if (curNotes.none { it.id == n.id || (it.title == n.title && it.content == n.content) }) {
-        curNotes.add(n)
-        addedNotes++
+      val curNotes = _notes.value.toMutableList()
+      var addedNotes = 0
+      for (n in notes) {
+        if (curNotes.none { it.id == n.id || (it.title == n.title && it.content == n.content) }) {
+          curNotes.add(n)
+          addedNotes++
+        }
       }
+      val noteSnapshot = curNotes.toList()
+      _notes.value = noteSnapshot
+      persistChannel.trySend(PersistTask.Notes(noteSnapshot))
+      return addedLocs to addedNotes
     }
-    _notes.value = curNotes
-    prefs.edit().putString(KEY_NOTES, json.encodeToString(curNotes)).apply()
-    return addedLocs to addedNotes
   }
 
   companion object {
