@@ -1361,40 +1361,20 @@ private fun SettingsRow(
 
 private fun buildCurrentVersionNotes(versionName: String, isBeta: Boolean): String {
   val header = if (isBeta) {
-    "> **Beta Pre-Release** — You are running DeshantarCam v$versionName. Toggle Beta Updates anytime inside **Settings → Updates → App Updates**."
+    "> Beta build v$versionName • You can turn off Beta Updates anytime in **Settings → Updates → App Updates**."
   } else {
-    "> **Stable Release** — DeshantarCam v$versionName includes all verified features, improvements, and bug fixes."
+    "> Stable release v$versionName"
   }
   return """
 $header
 
-### New Features
-- True physical multi-lens enumeration with optical multiplier chips and per-lens Pro ISO/shutter/focus ranges.
-- Dual-save original evidence (`_RAW_ORIG.jpg`) preserving untouched original JPEG & EXIF alongside stamped photos, plus Camera2 `DngCreator` RAW/DNG helper (`RAW / DNG Capture (Pro)` toggle).
-- 10-bit HDR Video (`HLG_10_BIT`) toggle with automatic capability detection and safe SDR fallback.
-- Hardware Scene Mode chips (`Off`, `Auto`, `Night`, `HDR`) wired via Camera2 `CONTROL_SCENE_MODE` hints.
-- Map UX polish: zoom-aware photo marker clustering, chronological route polylines, and free pan/zoom with manual re-center button.
-- App icon badge added next to the DeshantarCam watermark on live & rendered GPS stamps.
-- Live auto-metered ISO, Shutter, and Focus readouts in Pro mode + Video Stabilization (EIS/OIS) toggle.
-- Active offline map region pre-downloader (zooms 14–16, 2,500-tile cache) in Map Data & Locations.
-- GPS accuracy warning gate (>20m) plus GNSS satellite count, speed, and bearing telemetry chips.
-- Dynamic ticking clock and preview frame scrubber for video GPS stamping.
-- One-time 3-card onboarding flow with theme-aware Splash Screen.
-- Floating pill top toolbar with bare rotating icons (Flash, Aspect Ratio, Timer, Grid, More/Settings).
-- What's New changelog viewer inside Settings for both beta and stable releases.
-- Support the Developer buttons in About (Buy Me A Chai & Ko-fi).
-
-### Improvements
-- Async ordered `SettingsRepository` persistence moved off the main thread onto `Dispatchers.IO`.
-- Decomposed reusable camera overlay widgets into `CameraOverlayWidgets.kt` (preserving landscape `rotateLayout` behavior).
-- Hardened in-app updater with SHA-256 checksum verification, APK package/version validation, stale APK cleanup, Retry, and Open in Browser fallback.
-- Live GPS stamp stays behind the Pro radial dial and zoom wheel overlay.
-- Upgraded KML/KMZ export schema, UTF-8 BOM CSV export, and `.gmc` v2 encrypted backups (`GMCB2`).
-
-### Bug Fixes
-- Stopped forced map re-centering during live GPS updates in Location & Photo Map screens.
-- Unified EV control to a single source of truth (`proState.evIndex`) and reset Pro state on lens switch.
-- Properly recycled video overlay bitmaps and stabilized viewer/location route navigation.
+### What's New
+- **Report a Problem:** Send bugs, ideas, or questions straight from Settings with optional screenshots.
+- **Better Gallery & Viewer:** Swipe between photos, pinch to zoom, play videos smoothly, and compare Original vs Stamped shots.
+- **Pro Camera Upgrades:** Live auto ISO/shutter readouts, RAW/DNG support, HDR video, and cleaner floating controls.
+- **Smarter Maps:** Offline map downloads, grouped photo pins, route lines, and free panning.
+- **App Icon Watermark:** DeshantarCam logo now appears right beside the stamp watermark.
+- **Stability Fixes:** Faster settings, safer app updates, and cleaner landscape layout.
 """.trimIndent()
 }
 
